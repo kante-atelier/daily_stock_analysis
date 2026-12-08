@@ -122,6 +122,14 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || 'gemini-4-hydrogen' }}
           GEMINI_MODEL_FALLBACK: ${{ vars.GEMINI_MODEL_FALLBACK || secrets.GEMINI_MODEL_FALLBACK || 'gemini-3.5-flash-lite' }}
           GEMINI_REQUEST_DELAY: '3.0'
+          # 유튜브 주식 방송 분석 (fork feature)
+          YOUTUBE_ANALYSIS_ENABLED: ${{ vars.YOUTUBE_ANALYSIS_ENABLED || 'false' }}
+          YOUTUBE_CHANNELS: ${{ vars.YOUTUBE_CHANNELS }}
+          YOUTUBE_GEMINI_MODEL: ${{ vars.YOUTUBE_GEMINI_MODEL }}
+          YOUTUBE_LOOKBACK_HOURS: ${{ vars.YOUTUBE_LOOKBACK_HOURS }}
+          YOUTUBE_MAX_VIDEOS_PER_DAY: ${{ vars.YOUTUBE_MAX_VIDEOS_PER_DAY }}
+          YOUTUBE_DAILY_MINUTES_CAP: ${{ vars.YOUTUBE_DAILY_MINUTES_CAP }}
+          YOUTUBE_MAX_VIDEO_MINUTES: ${{ vars.YOUTUBE_MAX_VIDEO_MINUTES }}
           
           # AIHubMix（优先于 OPENAI_API_KEY，自动适配 base_url，推荐国内用户）
           AIHUBMIX_KEY: ${{ secrets.AIHUBMIX_KEY }}
@@ -611,6 +619,7 @@ jobs:
           path: |
             reports/
             logs/
+            data/youtube_broadcast/
           retention-days: 30
       
       - name: 显示运行结果

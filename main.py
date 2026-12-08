@@ -1136,6 +1136,20 @@ def _all_stock_targets_succeeded(
         return False
 
 
+def _prime_youtube_broadcasts() -> None:
+    """Collect today's YouTube broadcast analyses up front (fail-open)."""
+    try:
+        from src.services.youtube_broadcast_service import get_youtube_broadcast_service
+
+        service = get_youtube_broadcast_service()
+        if service.is_available:
+            cache = service.collect_today()
+            ok = sum(1 for v in cache.get("videos", {}).values() if v.get("status") == "ok")
+            logger.info("YouTube broadcast analysis ready: %d videos", ok)
+    except Exception as exc:
+        logger.warning("YouTube broadcast pre-collection failed (fail-open): %s", exc)
+
+
 def run_full_analysis(
     config: Config,
     args: argparse.Namespace,
@@ -1340,6 +1354,11 @@ def run_full_analysis(
                 return_full_report=True,
                 require_current_query_match=True,
             )
+
+        # Fork feature: analyse today's YouTube stock broadcasts once, before the
+        # per-stock workers start, so every stock reuses the same cached results.
+        if not args.dry_run:
+            _prime_youtube_broadcasts()
 
         # 1. 运行个股分析
         if skip_futu_stock_analysis:

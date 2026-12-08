@@ -1,0 +1,9 @@
+# Minimal dependencies for the daily change report (scripts/kr_change_report.py).
+# Kept separate from requirements.txt so the scheduled job installs quickly.
+requests>=2.31.0
+pandas>=2.0.0
+exchange-calendars>=4.13.0
+finance-datareader>=0.9.90
+yfinance>=0.2.0
+anthropic>=1.0.0
+python-dotenv>=1.0.0

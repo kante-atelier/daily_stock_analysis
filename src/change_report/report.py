@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""Render the report as Telegram HTML messages. All numbers come from cards."""
+
+from __future__ import annotations
+
+import html
+import re
+from datetime import date, datetime
+from typing import List, Optional
+
+from .analysis import StockAnalysis
+from .collector import EvidenceDeck
+from .formatting import format_evidence_line, format_inline
+from .markets import STOCK_TOPICS, MarketSpec
+from .models import STATUS_LABEL_KO, TOPIC_LABEL_KO, DataStatus, EvidenceCard, Security, Topic, market_key
+from .telegram import MAX_CHARS
+
+WEEKDAYS_KO = "월화수목금토일"
+DISCLAIMER = "투자 권유가 아닌 사실 정리 자료입니다. 주문은 직접 판단해서 하세요."
+_BAD_STATUS = (DataStatus.FETCH_FAILED, DataStatus.NO_PERMISSION, DataStatus.NOT_PUBLISHED)
+
+
+def _esc(text: str) -> str:
+    return html.escape(text, quote=False)
+
+
+def _bullets(items: List[str]) -> List[str]:
+    return [f"• {_esc(item)}" for item in items]
+
+
+def _find(cards: List[EvidenceCard], metric: str) -> Optional[EvidenceCard]:
+    return next((card for card in cards if card.metric == metric), None)
+
+
+def _quote_blocks(title: str, lines: List[str], limit: int = MAX_CHARS - 200) -> List[str]:
+    """Collapsible evidence blocks, each small enough for one Telegram message."""
+    blocks: List[str] = []
+    current: List[str] = []
+    size = 0
+    for line in lines:
+        if current and size + len(line) + 1 > limit:
+            blocks.append(current)
+            current, size = [], 0
+        current.append(line[:limit])
+        size += len(line) + 1
+    if current:
+        blocks.append(current)
+    rendered = []
+    for index, block in enumerate(blocks):
+        head = title if index == 0 else f"{title} (계속)"
+        rendered.append(f"<blockquote expandable><b>{_esc(head)}</b>\n" + "\n".join(block) + "</blockquote>")
+    return rendered
+
+
+def _evidence_line(card: EvidenceCard) -> str:
+    line = _esc(format_evidence_line(card))
+    if card.source_url and card.kind == "event":
+        line += f' · <a href="{html.escape(card.source_url, quote=True)}">원문</a>'
+    return line
+
+
+def fact_lines(cards: List[EvidenceCard]) -> List[str]:
+    """Plain facts written by code (used when the AI is unavailable)."""
+    lines: List[str] = []
+    close, change = _find(cards, "close"), _find(cards, "change_pct")
+    if close and change:
+        lines.append(f"종가 {format_inline(close)}, 전일 대비 {format_inline(change)}")
+    ratio = _find(cards, "volume_ratio")
+    if ratio:
+        lines.append(f"거래량은 최근 20거래일 중앙값의 {format_inline(ratio)}")
+    for card in cards:
+        if card.kind == "event" and card.is_new:
+            lines.append(f"{card.label}: {format_inline(card)}")
+    return lines
+
+
+def render_header(
+    spec: MarketSpec,
+    deck: EvidenceDeck,
+    trade_date: date,
+    cutoff: datetime,
+    analyses: List[StockAnalysis],
+) -> str:
+    owner = market_key(spec.code)
+    cards = deck.for_owner(owner)
+    weekday = WEEKDAYS_KO[trade_date.weekday()]
+    lines = [
+        f"<b>[{spec.code}] 변화 보고서 · {trade_date.isoformat()}({weekday})</b>",
+        f"{_esc(spec.session_label)} · 정보 마감 {cutoff.strftime('%H:%M')} KST",
+        f"<i>{_esc(spec.session_note)}</i>",
+        "",
+        "<b>시장</b>",
+    ]
+    market_lines: List[str] = []
+    index_close, index_change = _find(cards, "close"), _find(cards, "change_pct")
+    if index_close and index_change:
+        market_lines.append(f"{index_close.label.replace(' 정규장 종가', '')} {format_inline(index_close)} ({format_inline(index_change)})")
+    for metric in ("usdkrw", "base_rate", "ktb_3y"):
+        card = _find(cards, metric)
+        if card is None:
+            continue
+        text = f"{card.label} {format_inline(card)}"
+        change = _find(cards, f"{metric}_change")
+        if change is not None and change.value:
+            text += f" ({format_inline(change)})"
+        market_lines.append(text)
+    for topic in (Topic.INDEX, Topic.MACRO):
+        result = deck.status(owner, topic)
+        if result is not None and result.status != DataStatus.OK:
+            detail = f": {result.detail}" if result.detail else ""
+            market_lines.append(f"{TOPIC_LABEL_KO[topic]} {STATUS_LABEL_KO[result.status]}{detail}")
+    lines += _bullets(market_lines)
+
+    lines += ["", "<b>오늘의 판정</b>"]
+    for analysis in analyses:
+        mark = " ← 어제와 달라짐" if analysis.flipped else ""
+        lines.append(
+            f"• {_esc(analysis.security.name)}: <b>{analysis.verdict}</b> (확신 {analysis.confidence}){mark}"
+        )
+    flipped = [analysis.security.name for analysis in analyses if analysis.flipped]
+    lines.append("판정이 바뀐 종목: " + (_esc(", ".join(flipped)) if flipped else "없음"))
+    lines += ["", f"<i>{DISCLAIMER}</i>"]
+    return "\n".join(lines)
+
+
+def render_stock(
+    spec: MarketSpec,
+    deck: EvidenceDeck,
+    analysis: StockAnalysis,
+    broadcast: Optional[str] = None,
+) -> List[str]:
+    security: Security = analysis.security
+    cards = deck.for_owner(security.key)
+    head = [f"<b>[{spec.code}] {_esc(security.name)} ({security.code})</b>"]
+    verdict_line = f"판정: <b>{analysis.verdict}</b> · 확신 {analysis.confidence}"
+    if analysis.previous_verdict:
+        verdict_line += f" · 어제 {analysis.previous_verdict}"
+    head.append(verdict_line)
+    for note in analysis.adjustments:
+        head.append(f"⚠️ {_esc(note)}")
+
+    body: List[str] = ["", "<b>오늘 달라진 사실</b>"]
+    changes = [item.text for item in analysis.changes] or fact_lines(cards)
+    body += _bullets(changes) if changes else ["• 확인된 변화 없음"]
+    if analysis.hypotheses:
+        body += ["", "<b>해석(가설)</b>"] + _bullets([item.text for item in analysis.hypotheses])
+    if analysis.debate:
+        debate = analysis.debate
+        body += ["", f"<b>토론</b> ({_esc(analysis.debate_reason)})"]
+        body += _bullets(
+            [f"강세 측: {item.text}" for item in debate.get("bull", [])]
+            + [f"약세 측: {item.text}" for item in debate.get("bear", [])]
+            + [f"양쪽이 동의: {item.text}" for item in debate.get("agreed", [])]
+            + [f"판단 근거: {item.text}" for item in debate.get("reasoning", [])]
+        )
+        if debate.get("stronger_side"):
+            body.append(f"• 근거가 더 강했던 쪽: {_esc(debate['stronger_side'])}")
+    if analysis.counterpoints:
+        body += ["", "<b>반대 근거(독립 검토)</b>"] + _bullets([item.text for item in analysis.counterpoints])
+    if analysis.invalidation:
+        body += ["", "<b>이 판정을 버려야 할 때</b>"] + _bullets([item.text for item in analysis.invalidation])
+
+    status_bits = []
+    for topic in STOCK_TOPICS:
+        result = deck.status(security.key, topic)
+        if result is None:
+            continue
+        bit = f"{TOPIC_LABEL_KO[topic]} {STATUS_LABEL_KO[result.status]}"
+        if result.detail and result.status in _BAD_STATUS + (DataStatus.UNSUPPORTED,):
+            bit += f"({result.detail})"
+        status_bits.append(bit)
+    body += ["", "<b>자료 상태</b>", _esc(" · ".join(status_bits))]
+    if analysis.dropped:
+        body.append(f"출처 검사에서 삭제된 문장: {_esc(str(len(analysis.dropped)))}개")
+    if broadcast:
+        body += ["", "<b>참고: 방송 의견</b> (판정 확정 뒤에 붙인 자료이며 판정에 쓰이지 않았습니다)", _esc(broadcast)]
+
+    main = "\n".join(head + body)
+    evidence = _quote_blocks(
+        "근거 카드", [_evidence_line(card) for card in cards + deck.for_owner(market_key(spec.code))]
+    )
+    messages: List[str] = []
+    if evidence and len(main) + len(evidence[0]) + 2 <= MAX_CHARS:
+        messages.append(main + "\n\n" + evidence[0])
+        messages += evidence[1:]
+    else:
+        messages.append(main)
+        messages += evidence
+    return messages
+
+
+def render_plain(messages: List[str]) -> str:
+    """Console preview without HTML tags."""
+    text = "\n\n".join(messages)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))

@@ -1,0 +1,604 @@
+# -*- coding: utf-8 -*-
+"""Offline tests for the daily change report (src/change_report)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+
+from src.change_report import markets, runner
+from src.change_report.analysis import StockAnalyzer
+from src.change_report.collector import collect
+from src.change_report.llm import LLMError, LLMResult, UsageLedger
+from src.change_report.markets import MarketSpec, build_market, register_market
+from src.change_report.models import DataStatus, EvidenceCard, FetchResult, Security, Topic, market_key
+from src.change_report.providers.base import FORBIDDEN, Provider, RunContext, UsageRights
+from src.change_report.providers.kr_dart import DartProvider, classify, split_correction
+from src.change_report.providers.kr_ecos import EcosProvider
+from src.change_report.providers.kr_kind import KindProvider
+from src.change_report.providers.kr_price import FdrPriceProvider
+from src.change_report.settings import Settings, parse_watchlist
+from src.change_report.source_check import check_statement
+from src.change_report.store import Store
+from src.change_report.telegram import TelegramSender, split_message
+
+KST = ZoneInfo("Asia/Seoul")
+TRADE_DATE = date(2026, 12, 8)  # Tuesday, KRX session
+PREV_DATE = date(2026, 12, 7)
+SAMSUNG = Security(market="KR", code="005930", name="삼성전자")
+GS = Security(market="KR", code="078930", name="GS")
+
+
+def make_ctx(state=None) -> RunContext:
+    now = datetime(2026, 12, 8, 18, 0, tzinfo=KST)
+    return RunContext(
+        market="KR",
+        trade_date=TRADE_DATE,
+        prev_trade_date=PREV_DATE,
+        cutoff=now,
+        collected_at=now.isoformat(),
+        state=state if state is not None else {},
+    )
+
+
+def price_frame(last_day="2026-12-08", closes=None, rows=30) -> pd.DataFrame:
+    days = pd.bdate_range(end=last_day, periods=rows)
+    closes = closes or [100.0] * (rows - 1) + [110.0]
+    volumes = [1000.0] * (rows - 1) + [3000.0]
+    return pd.DataFrame({"Close": closes, "Volume": volumes}, index=days)
+
+
+class FakeResponse:
+    def __init__(self, payload=None, text="", status_code=200, content=b""):
+        self._payload, self.text, self.status_code, self.content = payload, text, status_code, content
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class StaticProvider(Provider):
+    """Returns canned results per topic."""
+
+    def __init__(self, name, answers, group="", rights=None):
+        self.name, self._answers, self.equivalence_group = name, answers, group
+        if rights is not None:
+            self.rights = rights
+        self.calls = []
+
+    def supports(self, topic):
+        return topic in self._answers
+
+    def fetch(self, topic, security, ctx):
+        self.calls.append((topic, security.key if security else None))
+        return self._answers[topic](topic, security, ctx)
+
+
+def price_answer(change_pct=10.0, status=DataStatus.OK):
+    def answer(topic, security, ctx):
+        if status != DataStatus.OK:
+            return FetchResult(topic=topic.value, status=status, provider="fake")
+        owner = security.key if security else market_key(ctx.market)
+        common = dict(security=owner, topic=topic.value, source="fake", as_of=ctx.trade_date.isoformat())
+        return FetchResult(
+            topic=topic.value,
+            status=DataStatus.OK,
+            provider="fake",
+            cards=[
+                EvidenceCard(metric="close", label="종가", value=110.0, unit="KRW", **common),
+                EvidenceCard(metric="change_pct", label="등락률", value=change_pct, unit="PCT", signed=True, **common),
+            ],
+        )
+
+    return answer
+
+
+def no_event(topic, security, ctx):
+    return FetchResult(topic=topic.value, status=DataStatus.NO_EVENT, provider="fake")
+
+
+def alert_answer(topic, security, ctx):
+    card = EvidenceCard(
+        security=security.key, topic=topic.value, metric="alert:x", label="거래정지", unit="EVENT", kind="event",
+        text="매매거래정지", as_of=ctx.trade_date.isoformat(), source="fake", important=True,
+    )
+    return FetchResult(topic=topic.value, status=DataStatus.OK, provider="fake", cards=[card])
+
+
+def fake_spec(securities=(SAMSUNG,), alert=no_event, change_pct=10.0, code="KR") -> MarketSpec:
+    provider = StaticProvider(
+        "fake",
+        {
+            Topic.PRICE: price_answer(change_pct),
+            Topic.INDEX: price_answer(1.0),
+            Topic.DISCLOSURE: no_event,
+            Topic.MARKET_ALERT: alert,
+        },
+    )
+    return MarketSpec(
+        code=code, name="테스트", timezone="Asia/Seoul", currency="KRW", calendar="XKRX", report_time="18:00",
+        session_label="정규장 종가 기준", session_note="애프터마켓 미반영",
+        securities=[Security(market=code, code=s.code, name=s.name) for s in securities], providers=[provider],
+        planned_notes={Topic.INVESTOR_FLOW.value: "2단계"},
+    )
+
+
+class ScriptedLLM:
+    """Answers by role; records the calls it received."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    def complete_json(self, *, role, model, system, user, schema):
+        self.calls.append({"role": role, "model": model, "user": user})
+        answer = self.answers[role]
+        if isinstance(answer, Exception):
+            raise answer
+        data = answer(user) if callable(answer) else answer
+        return LLMResult(data=data, model=model, usage={"input_tokens": 100, "output_tokens": 10})
+
+
+def stmt(text, **claims):
+    return {"text": text, "claims": [{"card": card, "direction": direction} for card, direction in claims.items()]}
+
+
+def analyst_answer(verdict="강세", key_cards=("E4",), changes=None):
+    return {
+        "changes": changes or [stmt("종가는 {E3}, 등락률은 {E4}였다.", E3="none", E4="up")],
+        "hypotheses": [],
+        "verdict": verdict,
+        "confidence": "보통",
+        "key_cards": list(key_cards),
+        "invalidation": ["등락률이 다시 내리면 버린다."],
+    }
+
+
+def reviewer_answer(lean="강세"):
+    return {"against_bull": [stmt("지수도 {E2} 움직였다.", E2="up")], "against_bear": [], "lean": lean}
+
+
+def analyze(spec, llm, settings=None, previous=""):
+    deck = collect(spec, make_ctx())
+    settings = settings or Settings(debate_mode="off")
+    analyzer = StockAnalyzer(spec, settings, llm, UsageLedger())
+    return analyzer.analyze(spec.securities[0], deck, TRADE_DATE, previous), deck
+
+
+# -- source check --------------------------------------------------------------
+def test_source_check_inserts_numbers_from_cards():
+    deck = collect(fake_spec(), make_ctx())
+    checked = check_statement(
+        stmt("종가는 {E3}, 등락률은 {E4}였다.", E3="none", E4="up"), deck, {"KR:005930", "KR:MARKET"}, TRADE_DATE
+    )
+    assert checked.ok
+    assert checked.text == "종가는 110원[E3], 등락률은 +10.00%[E4]였다."
+
+
+@pytest.mark.parametrize(
+    "statement, problem",
+    [
+        (stmt("종가는 110원이었다. {E3}", E3="none"), "AI가 숫자를 직접 씀"),
+        (stmt("등락률 {E4}로 내렸다.", E4="down"), "방향(down)"),
+        (stmt("종가 {E3}가 올랐다.", E3="up"), "방향(up)"),
+        (stmt("없는 카드 {E99}", E99="none"), "없는 카드"),
+        (stmt("근거 없이 좋아 보인다."), "근거 카드 없음"),
+    ],
+)
+def test_source_check_rejects_bad_statements(statement, problem):
+    deck = collect(fake_spec(), make_ctx())
+    checked = check_statement(statement, deck, {"KR:005930", "KR:MARKET"}, TRADE_DATE)
+    assert not checked.ok
+    assert any(problem in item for item in checked.problems)
+
+
+def test_source_check_rejects_other_company_and_future_cards():
+    deck = collect(fake_spec(securities=(SAMSUNG, GS)), make_ctx())
+    gs_card = next(card for card in deck.for_owner("KR:078930") if card.metric == "close")
+    other = check_statement(
+        stmt(f"종가 {{{gs_card.card_id}}}", **{gs_card.card_id: "none"}), deck, {"KR:005930", "KR:MARKET"}, TRADE_DATE
+    )
+    assert any("다른 회사" in item for item in other.problems)
+    gs_card.as_of = "2026-12-09"
+    future = check_statement(
+        stmt(f"종가 {{{gs_card.card_id}}}", **{gs_card.card_id: "none"}), deck, {"KR:078930"}, TRADE_DATE
+    )
+    assert any("정보 마감 이후" in item for item in future.problems)
+
+
+# -- providers -----------------------------------------------------------------
+def test_price_provider_builds_cards_and_derived_inputs():
+    spec = fake_spec()
+    spec.providers = [FdrPriceProvider(reader=lambda symbol, start, end: price_frame())]
+    deck = collect(spec, make_ctx())
+    cards = {card.metric: card for card in deck.for_owner("KR:005930")}
+    assert cards["close"].value == 110.0 and cards["close"].as_of == "2026-12-08"
+    assert cards["change_pct"].value == pytest.approx(10.0)
+    assert cards["change_pct"].inputs == [cards["close"].card_id, cards["prev_close"].card_id]
+    assert cards["volume_ratio"].value == pytest.approx(3.0)
+    assert cards["close"].origin == "네이버 금융 일별 시세"
+
+
+def test_price_provider_stale_or_empty_is_never_ok():
+    ctx = make_ctx()
+    stale = FdrPriceProvider(reader=lambda *args: price_frame(last_day="2026-12-07"))
+    assert stale.fetch(Topic.PRICE, SAMSUNG, ctx).status == DataStatus.NOT_PUBLISHED
+    empty = FdrPriceProvider(reader=lambda *args: pd.DataFrame())
+    assert empty.fetch(Topic.PRICE, SAMSUNG, ctx).status == DataStatus.FETCH_FAILED
+
+    def boom(*args):
+        raise ConnectionError("down")
+
+    assert FdrPriceProvider(reader=boom).fetch(Topic.PRICE, SAMSUNG, ctx).status == DataStatus.FETCH_FAILED
+
+
+def test_dart_classify_and_correction():
+    assert classify("주요사항보고서(유상증자결정)") == ("증자·감자", True, "결정")
+    assert classify("자기주식취득결과보고서") == ("자사주", True, "완료")
+    assert classify("연결재무제표기준영업(잠정)실적(공정공시)")[0] == "잠정실적"
+    assert classify("분기보고서 (2026.09)") == ("정기보고서", False, "")
+    assert split_correction("[기재정정]주요사항보고서(유상증자결정)") == (True, "주요사항보고서(유상증자결정)")
+    assert split_correction("주요사항보고서(유상증자결정)")[0] is False
+
+
+def dart_get(payload):
+    def get(url, params=None, timeout=None):
+        return FakeResponse(payload=payload)
+
+    return get
+
+
+def test_dart_new_filings_and_correction_link():
+    rows = [
+        {"rcept_no": "20261201000001", "report_nm": "주요사항보고서(유상증자결정)", "rcept_dt": "20261201", "flr_nm": "삼성전자"},
+        {"rcept_no": "20261208000002", "report_nm": "[기재정정]주요사항보고서(유상증자결정)", "rcept_dt": "20261208", "flr_nm": "삼성전자"},
+        {"rcept_no": "20261208000003", "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서", "rcept_dt": "20261208", "flr_nm": "홍길동"},
+    ]
+    state = {"dart_corp_codes": {"005930": "00126380"}}
+    provider = DartProvider("key", http_get=dart_get({"status": "000", "list": rows}))
+    result = provider.fetch(Topic.DISCLOSURE, SAMSUNG, make_ctx(state))
+    assert result.status == DataStatus.OK
+    assert [card.doc_id for card in result.cards] == ["20261208000002", "20261208000003"]
+    correction = result.cards[0]
+    assert correction.revision_of == "20261201000001" and correction.important and correction.stage == "결정"
+    assert correction.source_url.endswith("rcpNo=20261208000002")
+    # Same-day re-run reports the same filings; the next day they are no longer new.
+    again = provider.fetch(Topic.DISCLOSURE, SAMSUNG, make_ctx(state))
+    assert len(again.cards) == 2
+    next_day = make_ctx(state)
+    next_day.trade_date, next_day.prev_trade_date = date(2026, 12, 9), TRADE_DATE
+    assert provider.fetch(Topic.DISCLOSURE, SAMSUNG, next_day).status == DataStatus.NO_EVENT
+
+
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        ({"status": "013", "message": "조회된 데이타가 없습니다."}, DataStatus.NO_EVENT),
+        ({"status": "010", "message": "등록되지 않은 키입니다."}, DataStatus.NO_PERMISSION),
+        ({"status": "020", "message": "요청 제한을 초과하였습니다."}, DataStatus.FETCH_FAILED),
+    ],
+)
+def test_dart_status_mapping(payload, expected):
+    state = {"dart_corp_codes": {"005930": "00126380"}}
+    provider = DartProvider("key", http_get=dart_get(payload))
+    assert provider.fetch(Topic.DISCLOSURE, SAMSUNG, make_ctx(state)).status == expected
+
+
+def test_dart_without_key_is_no_permission():
+    assert DartProvider("").fetch(Topic.DISCLOSURE, SAMSUNG, make_ctx()).status == DataStatus.NO_PERMISSION
+
+
+KIND_PAGE = "<table><tr><th>번호</th><th>종목명</th><th>사유</th></tr>{rows}</table>"
+
+
+def kind_post(pages):
+    def post(url, data=None, headers=None, timeout=None):
+        key = data.get("menuIndex") or data["method"]
+        return FakeResponse(text=pages.get(key, KIND_PAGE.format(rows="")))
+
+    return post
+
+
+def test_kind_exact_name_match_and_hit():
+    rows = "<tr><td>1</td><td><a href='#'>GS건설</a></td><td>풍문</td></tr>"
+    provider = KindProvider(http_post=kind_post({"searchTradingHaltIssueSub": KIND_PAGE.format(rows=rows)}))
+    assert provider.fetch(Topic.MARKET_ALERT, GS, make_ctx()).status == DataStatus.NO_EVENT
+    rows = "<tr><td>1</td><td><a href='#'>GS</a></td><td>풍문</td></tr>"
+    provider = KindProvider(http_post=kind_post({"searchTradingHaltIssueSub": KIND_PAGE.format(rows=rows)}))
+    result = provider.fetch(Topic.MARKET_ALERT, GS, make_ctx())
+    assert result.status == DataStatus.OK and result.cards[0].category == "매매거래정지"
+
+
+def test_kind_unexpected_page_fails_closed():
+    provider = KindProvider(http_post=kind_post({"searchTradingHaltIssueSub": "<html>점검 중</html>"}))
+    result = provider.fetch(Topic.MARKET_ALERT, GS, make_ctx())
+    assert result.status == DataStatus.FETCH_FAILED and "매매거래정지" in result.detail
+
+
+def test_ecos_cards_and_auth_error():
+    def get(url, timeout=None):
+        if "/731Y001/" in url:
+            rows = [
+                {"TIME": "20261207", "DATA_VALUE": "1,430.5"},
+                {"TIME": "20261208", "DATA_VALUE": "1,425.0"},
+            ]
+            return FakeResponse(payload={"StatisticSearch": {"row": rows}})
+        return FakeResponse(payload={"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}})
+
+    result = EcosProvider("key", http_get=get).fetch(Topic.MACRO, None, make_ctx())
+    cards = {card.metric: card for card in result.cards}
+    assert result.status == DataStatus.OK
+    assert cards["usdkrw"].value == 1425.0 and cards["usdkrw_change"].value == pytest.approx(-5.5)
+    assert "기준금리" in result.detail
+
+    def denied(url, timeout=None):
+        return FakeResponse(payload={"RESULT": {"CODE": "INFO-100", "MESSAGE": "인증키가 유효하지 않습니다."}})
+
+    assert EcosProvider("bad", http_get=denied).fetch(Topic.MACRO, None, make_ctx()).status == DataStatus.NO_PERMISSION
+
+
+# -- collector / market abstraction ---------------------------------------------
+def test_collector_falls_back_only_within_equivalence_group():
+    def failed(topic, security, ctx):
+        return FetchResult(topic=topic.value, status=DataStatus.FETCH_FAILED, provider="a")
+
+    spec = fake_spec()
+    primary = StaticProvider("a", {Topic.PRICE: failed}, group="g")
+    other_meaning = StaticProvider("b", {Topic.PRICE: price_answer()}, group="different")
+    same_meaning = StaticProvider("c", {Topic.PRICE: price_answer()}, group="g")
+    spec.providers = [primary, other_meaning, same_meaning]
+    deck = collect(spec, make_ctx())
+    assert deck.status("KR:005930", Topic.PRICE).status == DataStatus.OK
+    assert other_meaning.calls == [] and same_meaning.calls
+    spec.providers = [primary, other_meaning]
+    assert collect(spec, make_ctx()).status("KR:005930", Topic.PRICE).status == DataStatus.FETCH_FAILED
+
+
+def test_unsupported_topics_are_marked_not_zeroed():
+    deck = collect(fake_spec(), make_ctx())
+    flow = deck.status("KR:005930", Topic.INVESTOR_FLOW)
+    assert flow.status == DataStatus.UNSUPPORTED and flow.detail == "2단계" and flow.cards == []
+
+
+def test_unclear_ai_rights_keep_link_only():
+    spec = fake_spec()
+    spec.providers = [StaticProvider("x", {Topic.PRICE: price_answer()}, rights=UsageRights(ai_input=FORBIDDEN))]
+    cards = collect(spec, make_ctx()).for_owner("KR:005930")
+    assert all(card.value is None and card.unit == "EVENT" for card in cards)
+
+
+def test_kr_market_builds_with_default_watchlist():
+    settings = Settings(watchlist=parse_watchlist("005930:삼성전자, 000660:SK하이닉스,078930"))
+    spec = build_market("kr", settings)
+    assert [s.key for s in spec.securities] == ["KR:005930", "KR:000660", "KR:078930"]
+    assert spec.is_session(TRADE_DATE) and not spec.is_session(date(2026, 12, 25))
+    assert spec.previous_session(date(2026, 12, 7)) == date(2026, 12, 4)
+    assert spec.last_session_on_or_before(date(2026, 12, 6)) == date(2026, 12, 4)
+    assert spec.providers_for(Topic.INVESTOR_FLOW) == []
+
+
+# -- verdict rules ---------------------------------------------------------------
+def test_verdict_kept_when_key_evidence_passes():
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
+    analysis, _ = analyze(fake_spec(), llm)
+    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("강세", "보통", ["E4"])
+    assert analysis.counterpoints[0].text == "지수도 +1.00%[E2] 움직였다."
+    assert [call["role"] for call in llm.calls] == ["analyst", "reviewer"]
+    # The reviewer never sees the analyst's conclusion.
+    assert llm.calls[1]["user"] == llm.calls[0]["user"] and "강세" not in llm.calls[1]["user"]
+
+
+def test_verdict_held_when_key_evidence_fails_source_check():
+    bad = analyst_answer(changes=[stmt("등락률은 {E4}로 크게 내렸다.", E4="down")])
+    analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": bad, "reviewer": reviewer_answer()}))
+    assert analysis.verdict == "보류" and analysis.proposed_verdict == "강세"
+    assert analysis.changes == [] and len(analysis.dropped) == 1
+    assert any("핵심 근거" in note for note in analysis.adjustments)
+
+
+def test_partial_key_loss_lowers_confidence():
+    answer = analyst_answer(key_cards=("E4", "E3"), changes=[stmt("등락률은 {E4}였다.", E4="up")])
+    analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": answer, "reviewer": reviewer_answer()}))
+    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("강세", "낮음", ["E4"])
+
+
+def test_opposite_review_without_debate_becomes_neutral():
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer("약세")})
+    analysis, _ = analyze(fake_spec(), llm)
+    assert (analysis.verdict, analysis.confidence) == ("중립", "낮음")
+
+
+def test_market_alert_forces_hold():
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
+    analysis, _ = analyze(fake_spec(alert=alert_answer), llm)
+    assert analysis.verdict == "보류"
+
+
+def test_llm_failure_and_missing_key_hold_verdict():
+    failing = ScriptedLLM({"analyst": LLMError("boom")})
+    analysis, _ = analyze(fake_spec(), failing)
+    assert (analysis.verdict, analysis.method) == ("보류", "failed")
+    analysis, _ = analyze(fake_spec(), None)
+    assert (analysis.verdict, analysis.method) == ("보류", "facts_only")
+
+
+def debate_answers(judge_verdict="약세"):
+    return {
+        "analyst": analyst_answer(),
+        "reviewer": reviewer_answer("약세"),
+        "debate_bull_r1": {"points": [stmt("등락률 {E4}", E4="up")]},
+        "debate_bear_r1": {"points": [stmt("지수 대비 과열, 등락률 {E4}", E4="up")]},
+        "debate_bull_r2": {"rebuttal": []},
+        "debate_bear_r2": {"rebuttal": []},
+        "judge": {
+            "agreed_facts": [stmt("등락률은 {E4}였다.", E4="up")],
+            "reasoning": [stmt("하루 움직임 {E4}만으로는 부족하다.", E4="none")],
+            "stronger_side": "약세 측",
+            "verdict": judge_verdict,
+            "confidence": "보통",
+            "key_cards": ["E4"],
+            "invalidation": ["거래가 식으면 버린다."],
+        },
+    }
+
+
+def test_conditional_debate_runs_on_conflict_with_daily_cap():
+    settings = Settings(debate_mode="conditional", max_debates_per_day=1, judge_model="judge-model")
+    spec = fake_spec(securities=(SAMSUNG, GS))
+    llm = ScriptedLLM(debate_answers())
+    deck = collect(spec, make_ctx())
+    analyzer = StockAnalyzer(spec, settings, llm, UsageLedger())
+    first = analyzer.analyze(spec.securities[0], deck, TRADE_DATE)
+    assert (first.verdict, first.method, first.debate_reason) == ("약세", "ai+debate", "분석과 독립 검토가 정반대")
+    assert first.debate["shared_cards"] == ["E4"]
+    judge_call = next(call for call in llm.calls if call["role"] == "judge")
+    assert judge_call["model"] == "judge-model" and "E4" in judge_call["user"]
+    # Second stock the same day: cap reached, falls back to the no-debate rule.
+    llm.answers["analyst"] = analyst_answer(key_cards=("E6",), changes=[stmt("등락률 {E6}", E6="up")])
+    llm.answers["reviewer"] = {"against_bull": [], "against_bear": [], "lean": "약세"}
+    second = analyzer.analyze(spec.securities[1], deck, TRADE_DATE)
+    assert (second.verdict, second.method) == ("중립", "ai")
+
+
+def test_debate_all_mode_and_flip_trigger():
+    settings = Settings(debate_mode="all")
+    analysis, _ = analyze(fake_spec(), ScriptedLLM(debate_answers("강세")), settings)
+    assert analysis.method == "ai+debate" and analysis.debate_reason == "전 종목 토론 설정"
+    answers = debate_answers("강세")
+    answers["reviewer"] = reviewer_answer("강세")
+    settings = Settings(debate_mode="conditional")
+    analysis, _ = analyze(fake_spec(), ScriptedLLM(answers), settings, previous="약세")
+    assert analysis.debate_reason == "판정이 전일과 뒤집힘" and analysis.flipped
+
+
+# -- runner ------------------------------------------------------------------------
+class RecordingPost:
+    def __init__(self, ok=True):
+        self.ok, self.payloads = ok, []
+
+    def __call__(self, url, json=None, timeout=None):
+        self.payloads.append(json)
+        return FakeResponse(payload={"ok": self.ok}, status_code=200 if self.ok else 400)
+
+
+def run_once(tmp_path, post, now=None, force=False, dry_run=False, llm=None, spec=None, **kwargs):
+    settings = Settings(data_dir=tmp_path, debate_mode="off", telegram_bot_token="t", telegram_chat_id="42")
+    llm = llm or ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
+    return runner.run(
+        "KR",
+        now=now or datetime(2026, 12, 8, 18, 5, tzinfo=KST),
+        force=force,
+        dry_run=dry_run,
+        settings=settings,
+        spec=spec or fake_spec(),
+        llm=llm,
+        sender=TelegramSender("t", "42", http_post=post),
+        **kwargs,
+    )
+
+
+def test_run_sends_logs_and_dedupes(tmp_path):
+    post = RecordingPost()
+    outcome = run_once(tmp_path, post)
+    assert outcome.status == "sent" and outcome.usage["input_tokens"] == 200
+    assert all(payload["chat_id"] == "42" and payload["parse_mode"] == "HTML" for payload in post.payloads)
+    header = post.payloads[0]["text"]
+    assert "정규장 종가 기준 · 정보 마감 18:05 KST" in header and "삼성전자: <b>강세</b>" in header
+    assert "+10.00%[E4]" in post.payloads[1]["text"] and "<blockquote expandable>" in post.payloads[1]["text"]
+
+    store = Store(tmp_path)
+    records = list(store.iter_records())
+    assert [record["type"] for record in records] == ["verdict", "delivery"]
+    verdict = records[0]
+    assert verdict["analysis"]["verdict"] == "강세" and verdict["close"] == 110.0
+    assert verdict["cutoff"].startswith("2026-12-08T18:05") and verdict["usage"][0]["role"] == "analyst"
+    assert records[1]["ok"] is True and records[1]["sent_at"]
+    assert store.verify_chain() == (True, [])
+
+    # Same report is not sent twice.
+    again = run_once(tmp_path, post)
+    assert (again.status, again.reason) == ("skipped", "이미 발송함")
+    # Next day the stored verdict is shown as "yesterday".
+    flipped_llm = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=()), "reviewer": reviewer_answer("중립")})
+    next_day = run_once(tmp_path, post, now=datetime(2026, 12, 9, 18, 0, tzinfo=KST), llm=flipped_llm)
+    assert next_day.analyses[0].previous_verdict == "강세" and next_day.analyses[0].flipped
+    assert "판정이 바뀐 종목: 삼성전자" in next_day.messages[0]
+
+
+def test_verdict_log_detects_tampering(tmp_path):
+    run_once(tmp_path, RecordingPost())
+    path = tmp_path / "verdicts" / "2026.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").replace('"verdict":"강세"', '"verdict":"약세"', 1), encoding="utf-8")
+    ok, problems = Store(tmp_path).verify_chain()
+    assert not ok and problems
+
+
+def test_run_skips_holiday_and_open_session_unless_forced(tmp_path):
+    post = RecordingPost()
+    holiday = run_once(tmp_path, post, now=datetime(2026, 12, 25, 18, 0, tzinfo=KST))
+    assert (holiday.status, holiday.reason) == ("skipped", "휴장일")
+    early = run_once(tmp_path, post, now=datetime(2026, 12, 8, 10, 0, tzinfo=KST))
+    assert (early.status, early.reason) == ("skipped", "장 마감 전")
+    assert post.payloads == []
+    forced = run_once(tmp_path, post, now=datetime(2026, 12, 8, 10, 0, tzinfo=KST), force=True, dry_run=True)
+    assert forced.trade_date == "2026-12-07"
+
+
+def test_dry_run_writes_nothing_and_failed_send_is_reported(tmp_path):
+    post = RecordingPost()
+    preview = run_once(tmp_path, post, dry_run=True)
+    assert preview.status == "preview" and post.payloads == [] and not (tmp_path / "state.json").exists()
+    failed = run_once(tmp_path, RecordingPost(ok=False))
+    assert failed.status == "send_failed" and not failed.ok
+    records = list(Store(tmp_path).iter_records())
+    assert records[-1]["type"] == "delivery" and records[-1]["ok"] is False and records[-1]["sent_at"] is None
+    # Not marked as sent, so the next run retries.
+    assert run_once(tmp_path, RecordingPost()).status == "sent"
+
+
+def test_broadcast_reference_is_attached_after_verdict_is_logged(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_reference(security):
+        seen["logged_first"] = [record["type"] for record in Store(tmp_path).iter_records()]
+        return "방송 A: 긍정 의견"
+
+    monkeypatch.setattr(runner, "broadcast_reference", fake_reference)
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
+    outcome = run_once(tmp_path, RecordingPost(), llm=llm)
+    assert seen["logged_first"] == ["verdict"]
+    assert "참고: 방송 의견" in outcome.messages[1] and "방송 A" in outcome.messages[1]
+    assert all("방송" not in call["user"] for call in llm.calls)
+
+
+def test_another_market_plugs_in_without_downstream_changes(tmp_path):
+    us_security = Security(market="US", code="AAPL", name="Apple")
+    register_market("US", lambda settings: fake_spec(securities=(us_security,), code="US"))
+    try:
+        spec = build_market("US", Settings())
+        outcome = run_once(tmp_path, RecordingPost(), spec=spec)
+    finally:
+        markets._BUILDERS.pop("US", None)
+    assert outcome.status == "sent" and outcome.analyses[0].security.key == "US:AAPL"
+    assert outcome.messages[0].startswith("<b>[US] 변화 보고서")
+    assert json.dumps(list(Store(tmp_path).iter_records())[0]["security"]) == '"US:AAPL"'
+
+
+# -- telegram ----------------------------------------------------------------------
+def test_split_message_keeps_lines_whole():
+    text = "\n".join(f"line {index} " + "x" * 50 for index in range(200))
+    chunks = split_message(text, limit=1000)
+    assert all(len(chunk) <= 1000 for chunk in chunks)
+    assert "\n".join(chunks) == text
+
+
+def test_telegram_not_configured_does_not_send():
+    post = RecordingPost()
+    assert TelegramSender("", "", http_post=post).send(["hi"]) is False and post.payloads == []

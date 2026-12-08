@@ -27,7 +27,8 @@ HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://kind.krx.co.kr/"}
 _ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 _CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.S | re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
-_HEADER_MARK = "종목명"
+_HEADER_MARK = "종목명"  # present in the table's summary attribute or header row
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _page_specs(ctx: RunContext) -> List[Dict[str, Any]]:
@@ -51,7 +52,8 @@ def _page_specs(ctx: RunContext) -> List[Dict[str, Any]]:
         {
             "category": "매매거래정지",
             "url": f"{BASE}/tradinghaltissue.do",
-            "data": {"method": "searchTradingHaltIssueSub", "forward": "tradinghaltissue_sub", **paging},
+            # This list answers with an empty body unless marketType is "0" (all markets).
+            "data": {"method": "searchTradingHaltIssueSub", "forward": "tradinghaltissue_sub", **paging, "marketType": "0"},
         },
         {
             "category": "관리종목",
@@ -62,18 +64,26 @@ def _page_specs(ctx: RunContext) -> List[Dict[str, Any]]:
             "category": "투자경고",
             "url": f"{BASE}/investattentwarnrisky.do",
             "data": warn("2", "invstwarnisu_sub"),
+            "has_release_date": True,
         },
         {
             "category": "투자위험",
             "url": f"{BASE}/investattentwarnrisky.do",
             "data": warn("3", "invstriskisu_sub"),
+            "has_release_date": True,
         },
     ]
 
 
+def still_active(cells: List[str], trade_day: str) -> bool:
+    """Warning lists keep released rows; the last cell is the release date or "-"."""
+    released = cells[-1].strip()
+    return not _DATE_RE.match(released) or released > trade_day
+
+
 def parse_rows(page: str) -> Optional[List[List[str]]]:
     """Return table rows as cell texts, or None when the page is not the table."""
-    if _HEADER_MARK not in page:
+    if _HEADER_MARK not in page or "<table" not in page.lower():
         return None
     rows: List[List[str]] = []
     for raw_row in _ROW_RE.findall(page):
@@ -105,7 +115,10 @@ class KindProvider(Provider):
             try:
                 response = self._post(spec["url"], data=spec["data"], headers=HEADERS, timeout=TIMEOUT)
                 response.raise_for_status()
-                cache[spec["category"]] = parse_rows(response.text)
+                rows = parse_rows(response.text)
+                if rows is not None and spec.get("has_release_date"):
+                    rows = [cells for cells in rows if still_active(cells, ctx.trade_date.isoformat())]
+                cache[spec["category"]] = rows
             except Exception as exc:
                 logger.warning("KIND fetch failed for %s: %s", spec["url"], type(exc).__name__)
                 cache[spec["category"]] = None

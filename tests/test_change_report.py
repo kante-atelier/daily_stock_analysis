@@ -295,7 +295,9 @@ def test_dart_without_key_is_no_permission():
     assert DartProvider("").fetch(Topic.DISCLOSURE, SAMSUNG, make_ctx()).status == DataStatus.NO_PERMISSION
 
 
-KIND_PAGE = "<table><tr><th>번호</th><th>종목명</th><th>사유</th></tr>{rows}</table>"
+# Shape of the real KIND list fragments (checked 2026-12-09): the header text
+# lives in the table's summary attribute and names are followed by icon tags.
+KIND_PAGE = '<table class="list" summary="번호, 종목명, 사유"><thead><tr id="title-contents"></tr></thead>{rows}</table>'
 
 
 def kind_post(pages):
@@ -314,6 +316,22 @@ def test_kind_exact_name_match_and_hit():
     provider = KindProvider(http_post=kind_post({"searchTradingHaltIssueSub": KIND_PAGE.format(rows=rows)}))
     result = provider.fetch(Topic.MARKET_ALERT, GS, make_ctx())
     assert result.status == DataStatus.OK and result.cards[0].category == "매매거래정지"
+
+
+def test_kind_released_warnings_are_ignored_and_halt_query_uses_all_markets():
+    name = "<td title='GS'><img alt='유가증권'> <a onclick=\"companysummary_open('07893')\"> GS</a> <img alt='저PBR'> </td>"
+    released = f"<tr><td>2</td>{name}<td>2026-11-09</td><td>2026-11-10</td><td>2026-11-24</td></tr>"
+    active = f"<tr><td>1</td>{name}<td>2026-12-02</td><td>2026-12-03</td><td>-</td></tr>"
+    sent = []
+
+    def post(url, data=None, headers=None, timeout=None):
+        sent.append(data)
+        return kind_post({"2": KIND_PAGE.format(rows=released), "3": KIND_PAGE.format(rows=active)})(url, data=data)
+
+    result = KindProvider(http_post=post).fetch(Topic.MARKET_ALERT, GS, make_ctx())
+    assert [card.category for card in result.cards] == ["투자위험"]
+    halt_query = next(data for data in sent if data["method"] == "searchTradingHaltIssueSub")
+    assert halt_query["marketType"] == "0"
 
 
 def test_kind_unexpected_page_fails_closed():

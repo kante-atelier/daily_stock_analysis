@@ -84,6 +84,7 @@ from src.cross_asset_context_prompt import format_cross_asset_context_prompt_sec
 from src.schemas.cross_asset_context import CrossAssetContext
 from src.services.social_sentiment_service import SocialSentimentService
 from src.services.intelligence_service import IntelligenceService
+from src.services.youtube_broadcast_service import get_youtube_broadcast_service
 from src.services.market_hotspot_service import MarketHotspotService
 from src.services.analysis_context_builder import (
     AnalysisContextBuilder,
@@ -1060,6 +1061,11 @@ class StockAnalysisPipeline:
                     else persisted_intelligence_context
                 )
 
+            # Fork feature: YouTube stock-broadcast opinions (reference only, fail-open)
+            broadcast_context = self._load_youtube_broadcast_context(code=code, stock_name=stock_name)
+            if broadcast_context:
+                news_context = f"{news_context}\n\n{broadcast_context}" if news_context else broadcast_context
+
             # Step 5: 获取分析上下文（技术面数据）
             self._emit_progress(58, f"{stock_name}：正在整理分析上下文")
             context = self._get_analysis_context_with_market_fallback(
@@ -2004,6 +2010,14 @@ class StockAnalysisPipeline:
                     else persisted_intelligence_context
                 )
                 logger.info(f"[{code}] Agent mode: local intelligence evidence injected into news_context")
+
+            broadcast_context = self._load_youtube_broadcast_context(code=code, stock_name=stock_name)
+            if broadcast_context:
+                existing = initial_context.get("news_context")
+                initial_context["news_context"] = (
+                    f"{existing}\n\n{broadcast_context}" if existing else broadcast_context
+                )
+                logger.info(f"[{code}] Agent mode: YouTube broadcast opinions injected into news_context")
 
             # Issue #1066: ensure deep history is in DB before agent tools run
             if analysis_target is None:
@@ -3811,6 +3825,18 @@ class StockAnalysisPipeline:
                 )
             except Exception as exc:
                 logger.warning("Failed to write back notification diagnostic snapshot (fail-open): %s", exc)
+
+    def _load_youtube_broadcast_context(self, *, code: str, stock_name: str) -> Optional[str]:
+        """Return today's YouTube broadcast opinions for this stock (fail-open)."""
+        try:
+            service = get_youtube_broadcast_service()
+            if not service.is_available:
+                return None
+            self._emit_progress(50, f"{stock_name}：正在汇总 YouTube 节目观点")
+            return service.get_context_for_stock(code, stock_name)
+        except Exception as exc:
+            logger.warning("YouTube broadcast context failed (fail-open): %s", exc)
+            return None
 
     def _load_persisted_intelligence_context(
         self,

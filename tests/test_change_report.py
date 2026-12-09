@@ -13,7 +13,7 @@ import pytest
 from src.change_report import markets, runner
 from src.change_report.analysis import StockAnalyzer
 from src.change_report.collector import collect
-from src.change_report.llm import LLMError, LLMResult, UsageLedger
+from src.change_report.llm import ClaudeCliLLM, LLMError, LLMResult, UsageLedger, build_llm
 from src.change_report.markets import MarketSpec, build_market, register_market
 from src.change_report.models import DataStatus, EvidenceCard, FetchResult, Security, Topic, market_key
 from src.change_report.providers.base import FORBIDDEN, Provider, RunContext, UsageRights
@@ -508,6 +508,7 @@ class RecordingPost:
 
 def run_once(tmp_path, post, now=None, force=False, dry_run=False, llm=None, spec=None, **kwargs):
     settings = Settings(data_dir=tmp_path, debate_mode="off", telegram_bot_token="t", telegram_chat_id="42")
+    settings.claude_bin = "definitely-not-installed-claude"  # never start a real CLI from tests
     llm = llm or ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
     return runner.run(
         "KR",
@@ -605,8 +606,91 @@ def test_another_market_plugs_in_without_downstream_changes(tmp_path):
     finally:
         markets._BUILDERS.pop("US", None)
     assert outcome.status == "sent" and outcome.analyses[0].security.key == "US:AAPL"
-    assert outcome.messages[0].startswith("<b>[US] 변화 보고서")
+    assert outcome.messages[0].startswith("<b>🧙 멀린 · [US] 변화 보고서")
     assert json.dumps(list(Store(tmp_path).iter_records())[0]["security"]) == '"US:AAPL"'
+
+
+def test_missed_report_is_caught_up_at_next_run(tmp_path):
+    post = RecordingPost()
+    assert run_once(tmp_path, post, now=datetime(2026, 12, 8, 18, 5, tzinfo=KST)).status == "sent"
+    # The computer slept through the Dec 9 report; next run is the morning of Dec 10.
+    late = run_once(tmp_path, post, now=datetime(2026, 12, 10, 9, 0, tzinfo=KST))
+    assert (late.status, late.trade_date) == ("sent", "2026-12-09")
+    assert "정보 마감 2026-12-10 09:00 KST" in late.messages[0]
+    again = run_once(tmp_path, post, now=datetime(2026, 12, 10, 9, 30, tzinfo=KST))
+    assert (again.status, again.reason) == ("skipped", "장 마감 전")
+
+
+# -- LLM backends ------------------------------------------------------------------
+class FakeCompleted:
+    def __init__(self, stdout, returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+def cli_envelope(**overrides):
+    envelope = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "result": "",
+        "structured_output": {"lean": "중립"},
+        "usage": {"input_tokens": 12, "output_tokens": 3, "cache_read_input_tokens": 5},
+        "modelUsage": {"claude-sonnet-5-5": {}},
+    }
+    envelope.update(overrides)
+    return json.dumps(envelope, ensure_ascii=False)
+
+
+def test_claude_cli_backend_uses_subscription_login_and_schema(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-reach-cli")
+    seen = {}
+
+    def run(argv, input=None, capture_output=None, text=None, timeout=None, env=None):
+        seen.update(argv=argv, input=input, env=env)
+        return FakeCompleted(cli_envelope())
+
+    llm = ClaudeCliLLM("claude", run=run)
+    result = llm.complete_json(
+        role="reviewer", model="claude-sonnet-5-5", system="시스템", user="사용자", schema={"type": "object"}
+    )
+    argv = seen["argv"]
+    assert result.data == {"lean": "중립"} and result.model == "claude-sonnet-5-5"
+    assert result.usage["input_tokens"] == 12 and result.usage["cache_read_input_tokens"] == 5
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+    assert argv[argv.index("--system-prompt") + 1] == "시스템" and seen["input"] == "사용자"
+    assert argv[argv.index("--tools") + 1] == "" and "--no-session-persistence" in argv
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == {"type": "object"}
+    # The API key is withheld so the CLI uses the subscription login, not per-token billing.
+    assert "ANTHROPIC_API_KEY" not in seen["env"]
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not json",
+        cli_envelope(is_error=True, result="Authentication error"),
+        cli_envelope(subtype="error_max_structured_output_retries"),
+        cli_envelope(structured_output=None, result="그냥 문장"),
+    ],
+)
+def test_claude_cli_backend_errors_become_llm_errors(stdout):
+    llm = ClaudeCliLLM("claude", run=lambda *args, **kwargs: FakeCompleted(stdout))
+    with pytest.raises(LLMError):
+        llm.complete_json(role="analyst", model="m", system="s", user="u", schema={})
+
+
+def test_claude_cli_backend_accepts_json_in_result_text():
+    stdout = cli_envelope(structured_output=None, result='{"lean": "강세"}')
+    llm = ClaudeCliLLM("claude", run=lambda *args, **kwargs: FakeCompleted(stdout))
+    assert llm.complete_json(role="r", model="m", system="s", user="u", schema={}).data == {"lean": "강세"}
+
+
+def test_build_llm_defaults_and_missing_backends(monkeypatch):
+    settings = Settings.from_env()
+    assert settings.llm_backend == "claude_cli" and settings.judge_model == "claude-fable-5-2"
+    assert settings.analysis_model == "claude-sonnet-5-5"
+    assert build_llm("claude_cli", claude_bin="definitely-not-installed-claude") is None
+    assert build_llm("anthropic_api", api_key="") is None
 
 
 # -- telegram ----------------------------------------------------------------------

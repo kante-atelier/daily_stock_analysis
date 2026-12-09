@@ -13,6 +13,7 @@ DEFAULT_KR_WATCHLIST = (
     "005930:삼성전자,000660:SK하이닉스,078930:GS,010950:S-Oil,012450:한화에어로스페이스"
 )
 DEBATE_MODES = ("off", "conditional", "all")
+LLM_BACKENDS = ("claude_cli", "anthropic_api")
 
 
 def _env(name: str, default: str = "") -> str:
@@ -47,7 +48,9 @@ class Settings:
     analysis_model: str = "claude-sonnet-5-5"
     review_model: str = "claude-sonnet-5-5"
     debate_model: str = "claude-sonnet-5-5"
-    judge_model: str = "claude-opus-5-5"
+    judge_model: str = "claude-fable-5-2"
+    llm_backend: str = "claude_cli"
+    claude_bin: str = "claude"
     debate_mode: str = "conditional"
     max_debates_per_day: int = 1
     data_dir: Path = Path("data/change_report")
@@ -61,12 +64,15 @@ class Settings:
     def from_env(cls) -> "Settings":
         mode = _env("CHANGE_REPORT_DEBATE_MODE", "conditional").lower()
         analysis_model = _env("CHANGE_REPORT_ANALYSIS_MODEL", "claude-sonnet-5-5")
+        backend = _env("CHANGE_REPORT_LLM_BACKEND", "claude_cli").lower()
         return cls(
             watchlist=parse_watchlist(_env("CHANGE_REPORT_KR_WATCHLIST", DEFAULT_KR_WATCHLIST)),
             analysis_model=analysis_model,
             review_model=_env("CHANGE_REPORT_REVIEW_MODEL", analysis_model),
             debate_model=_env("CHANGE_REPORT_DEBATE_MODEL", analysis_model),
-            judge_model=_env("CHANGE_REPORT_JUDGE_MODEL", "claude-opus-5-5"),
+            judge_model=_env("CHANGE_REPORT_JUDGE_MODEL", "claude-fable-5-2"),
+            llm_backend=backend if backend in LLM_BACKENDS else "claude_cli",
+            claude_bin=_env("CHANGE_REPORT_CLAUDE_BIN", "claude"),
             debate_mode=mode if mode in DEBATE_MODES else "conditional",
             max_debates_per_day=max(0, _env_int("CHANGE_REPORT_MAX_DEBATES_PER_DAY", 1)),
             data_dir=Path(_env("CHANGE_REPORT_DATA_DIR", "data/change_report")),

@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 from .analysis import StockAnalysis, StockAnalyzer, analysis_to_record
 from .broadcast import broadcast_reference
 from .collector import EvidenceDeck, collect
-from .llm import AnthropicLLM, LLMClient, UsageLedger
+from .llm import LLMClient, UsageLedger, build_llm
 from .markets import MarketSpec, build_market
 from .models import market_key
 from .providers.base import RunContext
@@ -67,21 +67,22 @@ def run(
     now = (now or datetime.now(spec.tz)).astimezone(spec.tz)
     today = now.date()
 
-    if spec.is_session(today) and now.time() >= SESSION_SETTLE:
-        trade_date = today
-    elif force:
-        # Manual run outside report hours: report the last finished session.
-        trade_date = spec.previous_session(today) if spec.is_session(today) else spec.last_session_on_or_before(today)
-    elif not spec.is_session(today):
-        logger.info("Market %s is closed on %s; no report", spec.code, today)
-        return RunOutcome(status="skipped", reason="휴장일", trade_date=today.isoformat())
-    else:
-        logger.info("Session not finished yet; no report")
-        return RunOutcome(status="skipped", reason="장 마감 전", trade_date=today.isoformat())
-
     store = Store(settings.data_dir)
     state: Dict[str, Any] = store.load_state()
+    on_time = spec.is_session(today) and now.time() >= SESSION_SETTLE
+    if on_time:
+        trade_date = today
+    else:
+        # Outside report hours the only thing left to report is the last finished session.
+        trade_date = spec.previous_session(today) if spec.is_session(today) else spec.last_session_on_or_before(today)
     report_key = f"{spec.code}|{trade_date.isoformat()}|v{REPORT_VERSION}"
+    # Catch-up: a computer that was asleep at report time sends the missed report
+    # at its next run. Only for an installation that has already sent one before.
+    catch_up = bool(state.get("sent")) and report_key not in state["sent"]
+    if not on_time and not force and not catch_up:
+        reason = "장 마감 전" if spec.is_session(today) else "휴장일"
+        logger.info("No report to send now (%s)", "session open" if spec.is_session(today) else "market closed")
+        return RunOutcome(status="skipped", reason=reason, trade_date=today.isoformat())
     if not force and not dry_run and report_key in state.get("sent", {}):
         logger.info("Report %s was already sent; skipping", report_key)
         return RunOutcome(status="skipped", reason="이미 발송함", trade_date=trade_date.isoformat())
@@ -97,8 +98,10 @@ def run(
     )
     deck = collect(spec, ctx)
 
-    if llm is None and use_ai and settings.anthropic_api_key:
-        llm = AnthropicLLM()
+    if llm is None and use_ai:
+        llm = build_llm(settings.llm_backend, claude_bin=settings.claude_bin, api_key=settings.anthropic_api_key)
+        if llm is None:
+            logger.warning("LLM backend %s is not available; sending facts only", settings.llm_backend)
     ledger = UsageLedger()
     analyzer = StockAnalyzer(spec, settings, llm if use_ai else None, ledger)
     last_verdicts: Dict[str, Dict[str, str]] = state.setdefault("last_verdicts", {})
@@ -141,6 +144,7 @@ def run(
                     "cards": [card.to_dict() for card in deck.for_owner(key)],
                     "market_cards": market_cards,
                     "data_status": statuses,
+                    "llm_backend": settings.llm_backend,
                     "models": {
                         "analysis": settings.analysis_model,
                         "review": settings.review_model,

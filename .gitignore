@@ -91,3 +91,6 @@ static/
 /apps/dsa-desktop/node_modules/
 /node_modules/
 docs/specs/
+
+# Merlin change report (local virtualenv)
+.venv-merlin/

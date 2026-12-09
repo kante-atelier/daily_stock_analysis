@@ -1,10 +1,11 @@
-# 한국 변화 보고서 (1단계)
+# 멀린: 한국 변화 보고서 (1단계)
 
-매일 18:00(한국 시간)에 관심 종목마다 "어제와 달라진 사실"을 출처와 함께 텔레그램으로 보내는 기능입니다. 이 포크에만 있는 기능이며, 기존 DSA 분석 흐름과 따로 동작합니다.
+"멀린"은 매일 18:00(한국 시간)에 관심 종목마다 "어제와 달라진 사실"을 출처와 함께 텔레그램으로 보내는 조언자입니다. 이 포크에만 있는 기능이며, 기존 DSA 분석 흐름과 따로 동작합니다.
 
-- 실행 파일: `scripts/kr_change_report.py`
-- 코드: `src/change_report/`
-- 예약 실행: `.github/workflows/01-kr-change-report.yml` (월~금 18:00 KST, 휴장일은 자동으로 건너뜀)
+- 기본 실행 위치: 내 맥북(매일 18:00 자동 실행, `scripts/merlin_macos.sh`)
+- AI: Claude 구독(Max 등)으로 로그인한 Claude Code를 그대로 씁니다. API 키와 추가 요금이 필요 없습니다.
+- 실행 파일: `scripts/kr_change_report.py`, 코드: `src/change_report/`
+- 예비: `.github/workflows/01-kr-change-report.yml` (수동 실행 전용, 이때만 `ANTHROPIC_API_KEY` 필요)
 - 투자 권유가 아니라 사실 정리 자료이며, 자동 매매는 하지 않습니다.
 
 ## 보고서에 담기는 것
@@ -15,7 +16,7 @@
 | 새 공시·정정공시(증자, 자사주, 잠정실적 등 분류) | 금융감독원 OpenDART | `DART_API_KEY` |
 | 거래정지·관리종목·투자경고·투자위험 | KRX KIND 공개 목록 | 없음 |
 | 기준금리·원/달러 환율·국고채 3년 | 한국은행 ECOS | `ECOS_API_KEY` |
-| 분석·독립 검토·(조건부) 토론 | Claude | `ANTHROPIC_API_KEY` |
+| 분석·독립 검토·(조건부) 토론 | Claude (평소 Sonnet, 중요 판단 Fable) | 없음(Claude Code 로그인) |
 | 발송 | 텔레그램(본인 채팅방만) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
 
 아직 없는 것: 투자자별 수급·공매도·신용(2단계, KIS 계좌 필요), 시장 컨센서스(무료 합법 경로 없음), 배당·권리 일정(다음 작업), 사후 채점(기록은 첫날부터 쌓임). 이런 항목은 보고서의 "자료 상태"에 "미지원"으로 표시되며 0이나 "변화 없음"으로 취급하지 않습니다.
@@ -30,52 +31,72 @@
 6. **판정은 첫날부터 기록됩니다.** 근거 카드, 판정, 정보 마감 시각, 실제 발송 시각, 역할별 토큰 사용량이 `verdicts/연도.jsonl`에 한 줄씩 쌓입니다. 줄마다 앞줄의 해시가 들어 있어 나중에 고치면 `--verify-log`로 드러납니다.
 7. **18:00 보고서는 "정규장 종가 기준"입니다.** KRX 애프터마켓(16~20시)은 반영되지 않았다고 보고서에 적습니다.
 
-## 설정 방법 (GitHub Actions)
+## 맥북에 설치하기
 
-키는 채팅이나 코드에 적지 말고 GitHub 저장소의 Secrets에만 넣습니다.
+준비물: 맥북에 Claude Code가 설치되어 있고 Claude 구독 계정으로 로그인되어 있어야 합니다(터미널에서 `claude`를 한 번 실행해 보면 됩니다). Python 3.10 이상도 필요합니다.
 
-1. 포크 저장소(`kante-atelier/daily_stock_analysis`) → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**
-2. 아래 이름으로 하나씩 추가합니다.
+1. 터미널을 열고 저장소 폴더로 이동한 뒤 설치합니다.
 
-| Secret 이름 | 받는 곳 |
+```bash
+cd "저장소를 받은 폴더"
+bash scripts/merlin_macos.sh install
+```
+
+2. 설치가 끝나면 저장소 폴더에 `.env` 파일이 생깁니다. 아래 명령으로 열어서 키 4개를 등호 뒤에 붙여 넣고 저장합니다. 키는 채팅이나 다른 곳에 적지 말고 이 파일에만 넣습니다(깃허브에 올라가지 않는 파일입니다).
+
+```bash
+open -e .env
+```
+
+| 이름 | 받는 곳 |
 | --- | --- |
 | `DART_API_KEY` | https://opendart.fss.or.kr → 인증키 신청/관리 → 인증키 신청 (이메일 인증 후 바로 발급) |
 | `ECOS_API_KEY` | https://ecos.bok.or.kr/api/ → 인증키 신청 (회원가입 필요) |
-| `ANTHROPIC_API_KEY` | https://platform.claude.com → API Keys → Create Key (결제 수단 등록 필요) |
 | `TELEGRAM_BOT_TOKEN` | 텔레그램에서 `@BotFather`에게 `/newbot` → 받은 토큰 |
 | `TELEGRAM_CHAT_ID` | 만든 봇에게 아무 말이나 보낸 뒤 `@userinfobot`에게 말을 걸어 받은 숫자 ID |
 
-3. 저장소 **Actions** 탭에서 워크플로 사용을 허용합니다(포크는 처음에 꺼져 있습니다).
-4. **Actions** → **KR change report (18:00 KST)** → **Run workflow** 로 시험 실행합니다. `dry_run`을 켜면 텔레그램 발송 없이 실행 기록에서만 결과를 볼 수 있고, `no_ai`를 켜면 AI 비용 없이 자료 수집만 확인합니다.
+3. 시험해 봅니다.
 
-키가 일부만 있어도 동작합니다. 없는 키의 자료는 "권한 없음"으로 표시되고, `ANTHROPIC_API_KEY`가 없으면 사실 목록만 보내며 판정은 "보류"입니다.
+```bash
+bash scripts/merlin_macos.sh test     # 미리보기: 텔레그램으로 보내지 않고 화면에만 출력
+bash scripts/merlin_macos.sh send     # 지금 실행해서 텔레그램으로 발송
+bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 기록
+```
 
-판정 기록과 실행 상태는 같은 저장소의 `change-report-data` 브랜치에 저장됩니다. 저장소가 공개라면 이 브랜치도 공개입니다(API 키는 들어가지 않습니다).
+그 뒤로는 매일 18:00에 자동으로 실행됩니다. 20:30에 한 번 더 실행되지만, 18:00에 이미 보냈으면 아무 것도 보내지 않습니다. 맥북이 잠들어 있어 그날 보고서를 놓쳤다면 다음 실행 때 놓친 보고서를 보내고, 보고서 머리말에 실제 정보 마감 시각을 적습니다. 전원이 완전히 꺼져 있으면 그 시각의 실행은 건너뜁니다.
+
+키가 일부만 있어도 동작합니다. 없는 키의 자료는 "권한 없음"으로 표시되고, Claude Code 로그인이 풀려 있으면 사실 목록만 보내며 판정은 "보류"입니다.
+
+판정 기록과 실행 상태는 저장소 폴더의 `data/change_report/`에 쌓입니다(깃허브에 올라가지 않습니다). 예약을 지우려면 `bash scripts/merlin_macos.sh uninstall`을 실행합니다.
+
+### AI 모델 배치
+
+| 역할 | 기본 모델 |
+| --- | --- |
+| 매일 분석, 독립 검토, 강세·약세 토론 | `claude-sonnet-5-5` |
+| 토론이 열린 종목의 최종 판단(중요 판단) | `claude-fable-5-2` |
+
+토론과 최종 판단은 중요한 공시가 있거나 분석과 검토가 엇갈린 날에만 열리고, 기본값으로 하루 한 종목까지입니다. 매일 모든 종목을 Fable이 최종 판단하게 하려면 `.env`에 `CHANGE_REPORT_DEBATE_MODE=all`을 넣습니다(구독 사용량을 더 씁니다).
+
+### 예비: GitHub Actions에서 수동 실행
+
+맥북을 쓸 수 없을 때를 위한 예비 방법입니다. 저장소 **Settings** → **Secrets and variables** → **Actions**에 위 키 4개와 `ANTHROPIC_API_KEY`(https://platform.claude.com, 토큰당 과금)를 넣고, **Actions** → **KR change report (manual backup)** → **Run workflow**로 실행합니다. 이때 판정 기록은 `change-report-data` 브랜치에 저장되며, 저장소가 공개라면 이 브랜치도 공개입니다.
 
 ## 바꿀 수 있는 설정
 
-저장소 **Settings** → **Secrets and variables** → **Actions** → **Variables** 탭(또는 로컬 `.env`)에 넣습니다.
+저장소 폴더의 `.env` 파일에 `이름=값` 형식으로 넣습니다(Actions 예비 실행은 **Variables** 탭).
 
 | 이름 | 기본값 | 뜻 |
 | --- | --- | --- |
 | `CHANGE_REPORT_KR_WATCHLIST` | 삼성전자·SK하이닉스·GS·S-Oil·한화에어로스페이스 | `코드:이름`을 쉼표로 구분 |
+| `CHANGE_REPORT_LLM_BACKEND` | `claude_cli` | `claude_cli`(구독 로그인) / `anthropic_api`(API 키, 토큰당 과금) |
 | `CHANGE_REPORT_ANALYSIS_MODEL` | `claude-sonnet-5-5` | 매일 분석 모델. 더 높은 모델로 바꾸려면 이 값만 수정 |
 | `CHANGE_REPORT_REVIEW_MODEL` | 분석 모델과 동일 | 독립 검토 모델 |
 | `CHANGE_REPORT_DEBATE_MODEL` | 분석 모델과 동일 | 강세·약세 토론 모델 |
-| `CHANGE_REPORT_JUDGE_MODEL` | `claude-opus-5-5` | 토론이 열린 종목의 최종 판단 모델 |
+| `CHANGE_REPORT_JUDGE_MODEL` | `claude-fable-5-2` | 토론이 열린 종목의 최종 판단 모델 |
 | `CHANGE_REPORT_DEBATE_MODE` | `conditional` | `off` / `conditional`(중요한 날만) / `all`(전 종목) |
 | `CHANGE_REPORT_MAX_DEBATES_PER_DAY` | `1` | `conditional`일 때 하루 토론 종목 수 상한 |
 | `CHANGE_REPORT_DATA_DIR` | `data/change_report` | 판정 기록·상태 저장 위치 |
-
-## 로컬 실행
-
-```bash
-pip install -r requirements-change-report.txt
-python scripts/kr_change_report.py --dry-run --no-ai   # 자료 수집만 확인 (비용 없음)
-python scripts/kr_change_report.py --dry-run           # AI 포함 미리보기 (발송·기록 없음)
-python scripts/kr_change_report.py --force             # 지금 실행해 텔레그램으로 발송
-python scripts/kr_change_report.py --verify-log        # 판정 기록이 수정되지 않았는지 확인
-```
 
 ## 시장 추가 (미국 등)
 
@@ -88,4 +109,5 @@ python scripts/kr_change_report.py --verify-log        # 판정 기록이 수정
 - KIND 목록 조회는 공식 API가 아니라 공개 화면을 읽는 방식이라 화면이 바뀌면 "조회 실패"가 됩니다. 이때는 "사건 없음"으로 보지 않고 확신도를 "낮음"으로 제한합니다.
 - OpenDART 목록에는 공시 시각이 없어 접수일만 기록합니다.
 - 공시는 제목·분류·링크만 AI에 전달합니다(본문 요약은 다음 단계).
-- GitHub 예약 실행은 붐비면 늦어질 수 있어, 실제 정보 마감 시각과 발송 시각을 기록합니다.
+- 맥북이 잠들어 있으면 실행이 늦어질 수 있어, 실제 정보 마감 시각과 발송 시각을 기록합니다.
+- Claude 구독 사용량 한도에 걸리면 그날은 사실 목록만 보내고 판정은 "보류"가 됩니다.

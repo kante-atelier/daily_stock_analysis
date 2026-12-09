@@ -128,7 +128,7 @@ class StockAnalyzer:
         analysis = StockAnalysis(security=security, previous_verdict=previous_verdict)
         if self.llm is None:
             analysis.method = "facts_only"
-            analysis.adjustments.append("AI 키 미설정: 사실 목록만 제공")
+            analysis.adjustments.append("AI를 쓸 수 없는 상태(로그인·설정 확인 필요): 사실 목록만 제공")
             return analysis
         user = build_user_prompt(self.spec, deck, security, trade_date)
         try:

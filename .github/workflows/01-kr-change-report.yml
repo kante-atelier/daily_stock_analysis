@@ -1,8 +1,8 @@
-name: KR change report (18:00 KST)
+name: KR change report (manual backup)
 
+# The daily run happens on the owner's Mac (scripts/merlin_macos.sh). This
+# workflow is a manual backup only; it needs ANTHROPIC_API_KEY (pay per token).
 on:
-  schedule:
-    - cron: '0 9 * * 1-5'   # Mon-Fri 09:00 UTC = 18:00 KST. Holidays are skipped by the script.
   workflow_dispatch:
     inputs:
       force:
@@ -65,6 +65,7 @@ jobs:
           ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CHANGE_REPORT_LLM_BACKEND: anthropic_api
           CHANGE_REPORT_KR_WATCHLIST: ${{ vars.CHANGE_REPORT_KR_WATCHLIST }}
           CHANGE_REPORT_ANALYSIS_MODEL: ${{ vars.CHANGE_REPORT_ANALYSIS_MODEL }}
           CHANGE_REPORT_REVIEW_MODEL: ${{ vars.CHANGE_REPORT_REVIEW_MODEL }}

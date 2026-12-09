@@ -84,9 +84,11 @@ def render_header(
     owner = market_key(spec.code)
     cards = deck.for_owner(owner)
     weekday = WEEKDAYS_KO[trade_date.weekday()]
+    # A late (catch-up) report shows the date of the real information cutoff too.
+    cutoff_format = "%H:%M" if cutoff.date() == trade_date else "%Y-%m-%d %H:%M"
     lines = [
-        f"<b>[{spec.code}] 변화 보고서 · {trade_date.isoformat()}({weekday})</b>",
-        f"{_esc(spec.session_label)} · 정보 마감 {cutoff.strftime('%H:%M')} KST",
+        f"<b>🧙 멀린 · [{spec.code}] 변화 보고서 · {trade_date.isoformat()}({weekday})</b>",
+        f"{_esc(spec.session_label)} · 정보 마감 {cutoff.strftime(cutoff_format)} {cutoff.tzname() or ''}".rstrip(),
         f"<i>{_esc(spec.session_note)}</i>",
         "",
         "<b>시장</b>",

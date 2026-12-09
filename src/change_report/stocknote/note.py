@@ -26,8 +26,8 @@ from .lock import lock_hash
 from .sources import ALLOWED, is_allowed, load_registry, status_of
 from .tokens import stray_numbers
 
-SERIES_NAME = "주식노트"
-# Edition per market (owner's decision 2026-12-10): Korean evening edition, future US morning edition.
+SERIES_NAME = "주식노트"  # umbrella name for the Korean and US reports together, not shown as a title
+# Title per market (owner's decision 2026-12-10): each report keeps its own name.
 EDITIONS = {"KR": "여의도 수첩", "US": "Wall Street Notes"}
 NOTE_SCHEMA = 1
 NOTE_KIND = "DAILY"
@@ -35,9 +35,8 @@ NOTE_VERSION = 1
 
 
 def note_title(market: str) -> str:
-    """"주식노트 · 여의도 수첩" (series · edition); the series name alone for markets without an edition."""
-    edition = EDITIONS.get(market, "")
-    return f"{SERIES_NAME} · {edition}" if edition else SERIES_NAME
+    """The report's own title ("여의도 수첩"); the umbrella name only for a market without one."""
+    return EDITIONS.get(market, SERIES_NAME)
 
 
 def report_id(market: str, trade_date: date, kind: str = NOTE_KIND, version: int = NOTE_VERSION) -> str:

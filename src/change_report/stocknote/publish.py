@@ -70,9 +70,9 @@ def _title(note: Dict[str, Any]) -> str:
 
 
 def pdf_name(note: Dict[str, Any]) -> str:
-    """File name the reader sees in Telegram and Notion, e.g. "주식노트 여의도 수첩 2026-12-10.pdf".
+    """File name the reader sees in Telegram and Notion, e.g. "여의도 수첩 2026-12-10.pdf".
 
-    Telegram drops the middle dot from file names (leaving a double space), so names use plain spaces.
+    Telegram drops the middle dot from file names (leaving a double space), so any dot in a title becomes a plain space.
     """
     name = " ".join(_title(note).replace("·", " ").split())
     return f"{name} {note['trade_date']}.pdf"

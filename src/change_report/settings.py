@@ -118,6 +118,9 @@ class Settings:
     send_time: str = ""
     notion_token: str = ""
     notion_parent_page_id: str = ""
+    # News articles for the market explanation only (never for verdicts). Off unless set in the env.
+    news_enabled: bool = False
+    news_max_articles: int = 12
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -169,4 +172,6 @@ class Settings:
             send_time=_env("CHANGE_REPORT_SEND_TIME", "20:30"),
             notion_token=_env("NOTION_TOKEN"),
             notion_parent_page_id=_env("NOTION_PARENT_PAGE_ID"),
+            news_enabled=_env_bool("NEWS_ENABLED", True),
+            news_max_articles=max(0, _env_int("NEWS_MAX_ARTICLES", 12)),
         )

@@ -80,6 +80,25 @@ def _summary_page(note: Dict[str, Any]) -> str:
     )
 
 
+def _news_page(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> str:
+    items = note.get("news", {}).get("items", [])
+    if not items:
+        return ""
+    rows = []
+    for item in items:
+        link = html.escape(item["url"], quote=True)
+        head = f'<div class="news-head"><a href="{link}">{_e(item["title"])}</a> <span class="small">{_e(item["outlet"])} · {_e(item["published"][11:16])}</span></div>'
+        body = "".join(f"<li>{_e(line)}</li>" for line in item["summary"])
+        rows.append(f'<div class="news-item">{head}' + (f"<ul>{body}</ul>" if body else "") + "</div>")
+    texts = [item["title"] for item in items] + [line for item in items for line in item["summary"]]
+    return (
+        '<section class="page news"><h2>오늘의 기사</h2>'
+        '<p class="small">언론사 기사를 AI가 요약한 글입니다. 시장 설명용이며 판정에는 쓰지 않았습니다. '
+        "요약의 숫자는 기사 본문에 있는 것만 남겼습니다. 원문은 제목을 누르면 열립니다.</p>"
+        + "".join(rows) + terms.box(texts, all_terms) + "</section>"
+    )
+
+
 def _stock_page(stock: Dict[str, Any], terms: _Terms, all_terms: List[Term], long_terms: List[Term]) -> str:
     head = [f'<h2>{_e(stock["name"])} <span class="code">{_e(stock["code"])}</span></h2>']
     verdict = f'판정 <b class="verdict v-{_e(stock["verdict"])}">{_e(stock["verdict"])}</b>'
@@ -171,6 +190,9 @@ def render_html(note: Dict[str, Any], css: str = "") -> str:
     long_terms = [Term(id=item["id"], term=item["term"], level="long", short=item["short"],
                        aliases=list(item.get("aliases") or [item["term"]]))
                   for item in glossary.get("long", [])]
+    news_page = _news_page(note, terms, all_terms)
+    if news_page:
+        pages.append(news_page)
     pages += [_stock_page(stock, terms, all_terms, long_terms) for stock in note["stocks"]]
     pages += [_deep_page(item) for item in glossary.get("long", [])]
     pages.append(_sources_page(note))

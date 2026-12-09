@@ -189,7 +189,9 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 - **파일**: `data/change_report/notes/`에 `보고서번호.json`, `.html`, `.pdf`가 남습니다. 이 파일이 원본입니다.
 - **견본**: `python scripts/stocknote_sample.py --out 폴더`는 가짜 자료로 세 가지 날(평범한 날, 급락·중요 공시, 자료 일부 누락)의 견본을 만듭니다. 아무 것도 발송하지 않습니다.
 
-아직 비어 있는 꼭지: 방송 요약·의견 비교, 뉴스 이슈, 일정, 성적표.
+- **오늘의 기사**: 판정을 잠근 뒤에 언론사 RSS에서 전 거래일 15:30 이후의 관련 기사(관심 종목 이름이나 시장 낱말이 든 것)를 찾고, 본문을 받아 AI가 세 문장 이하로 요약합니다. 시장 설명에만 쓰고 판정 근거에는 쓰지 않습니다. 요약 문장의 숫자가 기사 본문에 없으면 그 문장을 뺍니다. 받을 언론사는 `source_registry.json`의 `kind: news` 항목이며 `status`(제목·링크)와 `body`(본문 요약)가 `허용`일 때만 받고, robots.txt는 실행 때마다 확인합니다. 일부 언론사 약관은 자동 수집을 금지하지만, 사용자가 개인 비공개·비영리 이용으로 받기로 결정했습니다(2026-12-10). 그래서 주식노트 PDF와 노션 페이지는 남에게 공유하지 않습니다. 네이버 검색 API와 구글 뉴스 RSS는 쓰지 않습니다.
+
+아직 비어 있는 꼭지: 방송 요약·의견 비교, 일정, 성적표.
 
 ## 바꿀 수 있는 설정
 
@@ -219,6 +221,8 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 | `STOCKNOTE_ENABLED` | `true` | PDF 주식노트 사용 여부 |
 | `CHANGE_REPORT_SEND_TIME` | `20:30` | 발송 시각. `off`면 끝나는 대로 발송 |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | 비어 있음 | 노션 보관. 비우면 건너뜀 |
+| `NEWS_ENABLED` | `true` | 언론사 기사 요약 사용 여부 |
+| `NEWS_MAX_ARTICLES` | `12` | 하루 요약 기사 수 상한 |
 
 ## 기록되는 것
 

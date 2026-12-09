@@ -35,3 +35,5 @@ aside.terms { margin-top: 3mm; padding: 1.8mm 2.2mm; background: #f3f6fa; border
 ul.cards { font-size: 7.2pt; }
 .disclaimer { font-size: 7.2pt; color: #6b7280; margin-top: 3mm; }
 a { color: #2f5d8a; }
+.news-item { margin: 2mm 0 2.5mm; }
+.news-head a { font-weight: 600; color: #1d1f23; text-decoration: none; }

@@ -38,6 +38,12 @@ def note_blocks(note: Dict[str, Any]) -> List[Dict[str, Any]]:
     for item in note["summary"]["verdicts"]:
         confidence = f" · 확신 {item['confidence']}" if item["confidence"] else ""
         blocks.append(_block("bulleted_list_item", f"{item['name']}: {item['verdict']}{confidence} · {item['status']}"))
+    news = note.get("news", {}).get("items", [])
+    if news:
+        blocks.append(_block("heading_2", "오늘의 기사(AI 요약)"))
+        for item in news:
+            blocks.append(_block("bulleted_list_item", f"{item['title']} ({item['outlet']}) {item['url']}"))
+            blocks += [_block("paragraph", line) for line in item["summary"]]
     for stock in note["stocks"]:
         blocks.append(_block("heading_3", f"{stock['name']} ({stock['code']})"))
         blocks += [_block("bulleted_list_item", item["text"]) for item in stock["changes"]]

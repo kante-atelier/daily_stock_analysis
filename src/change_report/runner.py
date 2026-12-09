@@ -31,7 +31,9 @@ from .telegram import TelegramSender
 from .stocknote import publish as note_publish
 from .stocknote.lock import lock_hash
 from .stocknote.note import build_note, lock_rows_from, report_id as note_report_id
+from .stocknote.news import NewsDesk
 from .stocknote.notion import NotionArchive
+from .stocknote.sources import load_registry
 from .stocknote.render import render_html
 
 logger = logging.getLogger(__name__)
@@ -406,9 +408,16 @@ def run(
 
     note: Dict[str, Any] = {}
     if settings.stocknote_enabled:
+        # News is read only now, after the verdicts are locked: it explains the market, it never judges.
+        news: Dict[str, Any] = {}
+        if settings.news_enabled and settings.news_max_articles:
+            desk = NewsDesk(load_registry(), llm, settings.analysis_model, ledger,
+                            max_articles=settings.news_max_articles)
+            since = datetime.combine(spec.previous_session(trade_date), time(15, 30), tzinfo=spec.tz)
+            news = desk.collect(since, now, [security.name for security in spec.securities])
         note = build_note(
             spec, deck, trade_date, now, analyses, report_key=report_key, locked_at=locked_at,
-            frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common,
+            frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common, news=news,
         )
 
     outcome = RunOutcome(

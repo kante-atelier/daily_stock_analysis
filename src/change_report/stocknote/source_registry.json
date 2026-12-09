@@ -1,16 +1,123 @@
 {
   "_comment": "Who may appear in the note. status: 허용 | 금지 | 미확인. 미확인 is treated as 금지 until checked. 'use' says what may be used.",
   "sources": {
-    "OpenDART": {"status": "허용", "use": "공시 목록·본문 수치, 원문 링크", "terms_url": "https://opendart.fss.or.kr/"},
-    "KRX KIND": {"status": "허용", "use": "거래정지·시장경보 목록, 원문 링크", "terms_url": "https://kind.krx.co.kr/"},
-    "한국은행 ECOS": {"status": "허용", "use": "금리·환율 통계 값", "terms_url": "https://ecos.bok.or.kr/"},
-    "FinanceDataReader": {"status": "허용", "use": "개인용 시세 값만(원문 재배포 없음)", "terms_url": "https://github.com/FinanceData/FinanceDataReader"},
-    "yfinance": {"status": "허용", "use": "개인용 시세 값만(원문 재배포 없음)", "terms_url": "https://legal.yahoo.com/"},
-    "YouTube(Gemini 요약)": {"status": "허용", "use": "방송 요약과 영상 링크·시각만, 판정에는 쓰지 않음", "terms_url": "https://www.youtube.com/t/terms"},
-    "언론사 RSS": {"status": "미확인", "use": "언론사 자체 RSS의 기사 본문을 받아 AI가 요약(개인 비공개 이용, 요약+언론사 이름+원문 링크만 실음). 언론사마다 약관·robots 확인 뒤 이름별로 '허용' 항목을 따로 추가해야 받음", "terms_url": ""},
-    "빅카인즈": {"status": "금지", "use": "API 유료화(뉴스토어 견적 판매). 도입하지 않음", "terms_url": "https://www.bigkinds.or.kr/"},
-    "네이버 검색 API": {"status": "금지", "use": "약관상 결과 저장·가공 금지", "terms_url": "https://developers.naver.com/"},
-    "구글 뉴스 RSS": {"status": "금지", "use": "약관상 자동 수집·복제 금지", "terms_url": "https://policies.google.com/terms"},
-    "한국일보": {"status": "금지", "use": "AI 이용·대량 수집 금지 고지", "terms_url": ""}
+    "OpenDART": {
+      "status": "허용",
+      "use": "공시 목록·본문 수치, 원문 링크",
+      "terms_url": "https://opendart.fss.or.kr/"
+    },
+    "KRX KIND": {
+      "status": "허용",
+      "use": "거래정지·시장경보 목록, 원문 링크",
+      "terms_url": "https://kind.krx.co.kr/"
+    },
+    "한국은행 ECOS": {
+      "status": "허용",
+      "use": "금리·환율 통계 값",
+      "terms_url": "https://ecos.bok.or.kr/"
+    },
+    "FinanceDataReader": {
+      "status": "허용",
+      "use": "개인용 시세 값만(원문 재배포 없음)",
+      "terms_url": "https://github.com/FinanceData/FinanceDataReader"
+    },
+    "yfinance": {
+      "status": "허용",
+      "use": "개인용 시세 값만(원문 재배포 없음)",
+      "terms_url": "https://legal.yahoo.com/"
+    },
+    "YouTube(Gemini 요약)": {
+      "status": "허용",
+      "use": "방송 요약과 영상 링크·시각만, 판정에는 쓰지 않음",
+      "terms_url": "https://www.youtube.com/t/terms"
+    },
+    "언론사 RSS": {
+      "status": "미확인",
+      "use": "언론사별 항목(kind=news)으로 따로 관리. status=제목·링크 사용, body=본문을 받아 AI 요약. 확인 전에는 받지 않음",
+      "terms_url": ""
+    },
+    "빅카인즈": {
+      "status": "금지",
+      "use": "API 유료화(뉴스토어 견적 판매). 도입하지 않음",
+      "terms_url": "https://www.bigkinds.or.kr/"
+    },
+    "네이버 검색 API": {
+      "status": "금지",
+      "use": "약관상 결과 저장·가공 금지",
+      "terms_url": "https://developers.naver.com/"
+    },
+    "구글 뉴스 RSS": {
+      "status": "금지",
+      "use": "약관상 자동 수집·복제 금지",
+      "terms_url": "https://policies.google.com/terms"
+    },
+    "한국일보": {
+      "status": "금지",
+      "use": "AI 이용·대량 수집 금지 고지",
+      "terms_url": ""
+    },
+    "한국경제": {
+      "kind": "news",
+      "status": "허용",
+      "body": "허용",
+      "rss": [
+        "https://www.hankyung.com/feed/finance",
+        "https://www.hankyung.com/feed/economy"
+      ],
+      "use": "공식 RSS(제목·링크만 제공) + 기사 본문 AI 요약. 이용약관 제19조는 사전 서면 허가 없는 자동 수집·AI 이용을 금지함(2026-12-10 확인). 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
+      "terms_url": "https://www.hankyung.com/help/policy?category=%EC%9D%B4%EC%9A%A9%EC%95%BD%EA%B4%80"
+    },
+    "매일경제": {
+      "kind": "news",
+      "status": "허용",
+      "body": "허용",
+      "rss": [
+        "https://www.mk.co.kr/rss/40300001/"
+      ],
+      "use": "전체뉴스 RSS(주소는 RSS 모음 사이트 기준, 실제 응답 미확인). 약관 미확인. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
+      "terms_url": ""
+    },
+    "연합뉴스": {
+      "kind": "news",
+      "status": "허용",
+      "body": "허용",
+      "rss": [
+        "https://www.yna.co.kr/rss/economy.xml"
+      ],
+      "use": "경제 RSS(주소 미확인). 이전 조사에서 RSS에 AI 이용 금지 표시가 있다고 확인됨. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
+      "terms_url": ""
+    },
+    "이데일리": {
+      "kind": "news",
+      "status": "미확인",
+      "body": "미확인",
+      "rss": [],
+      "use": "약관·robots·RSS 확인 전. 받지 않음",
+      "terms_url": ""
+    },
+    "머니투데이": {
+      "kind": "news",
+      "status": "미확인",
+      "body": "미확인",
+      "rss": [],
+      "use": "약관·robots·RSS 확인 전. 받지 않음",
+      "terms_url": ""
+    },
+    "서울경제": {
+      "kind": "news",
+      "status": "미확인",
+      "body": "미확인",
+      "rss": [],
+      "use": "약관·robots·RSS 확인 전. 받지 않음",
+      "terms_url": ""
+    },
+    "전자신문": {
+      "kind": "news",
+      "status": "미확인",
+      "body": "미확인",
+      "rss": [],
+      "use": "약관·robots·RSS 확인 전. 받지 않음",
+      "terms_url": ""
+    }
   }
 }

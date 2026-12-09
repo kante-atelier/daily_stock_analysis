@@ -1598,3 +1598,113 @@ def test_notion_page_gets_pdf_and_text_and_is_created_once(tmp_path, monkeypatch
     assert note_publish.save_to_notion(entry2, note, broken, tmp_path) is None and entry2["notion_tries"] == 1
     assert note_publish.retry_notion(failing_state, archive, tmp_path) == ["노션에 늦게 저장함: KR-2026-12-08-DAILY-V1"]
     assert not NotionArchive("", "").configured
+
+
+# -- 기사 요약 (news for the market explanation) -----------------------------------
+from src.change_report.stocknote import news as note_news  # noqa: E402
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title>
+<item><title>삼성전자, 반도체 수출 늘어</title><link>https://news.test/a/1</link><pubDate>Tue, 08 Dec 2026 17:00:00 +0900</pubDate></item>
+<item><title>코스피 하락 마감</title><link>https://news.test/a/2</link><pubDate>Tue, 08 Dec 2026 16:00:00 +0900</pubDate></item>
+<item><title>연예 소식</title><link>https://news.test/a/3</link><pubDate>Tue, 08 Dec 2026 16:30:00 +0900</pubDate></item>
+<item><title>코스피 어제 기사</title><link>https://news.test/a/4</link><pubDate>Mon, 07 Dec 2026 10:00:00 +0900</pubDate></item>
+</channel></rss>"""
+ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>환율 급등</title><link href="https://news.test/b/1"/>
+<updated>2026-12-08T17:30:00+09:00</updated><summary>&lt;p&gt;요약&lt;/p&gt;</summary></entry></feed>"""
+ARTICLE = """<html><head><script>var x=1;</script></head><body><nav>메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴 메뉴</nav>
+<div id="articletxt">삼성전자의 지난달 반도체 수출은 1,234억 달러로 집계됐다고 산업통상자원부가 밝혔다. 전년 같은 달보다 크게 늘어난 수치다.<br>
+업계에서는 메모리 가격 상승이 이어지고 있다며 다음 분기에도 수출 증가가 계속될 것으로 내다봤다. 다만 환율 변동은 변수로 꼽혔다.<br>
+한 증권사 연구원은 반도체 업황 회복이 본격화하고 있다고 평가했다. 투자자들의 관심도 다시 커지고 있다는 분석이 나왔다.<br>
+무단 전재 및 재배포 금지</div><footer>회사 소개 회사 소개 회사 소개 회사 소개 회사 소개 회사 소개 회사 소개</footer></body></html>"""
+
+
+class FakeWeb:
+    def __init__(self, pages):
+        self.pages, self.calls = pages, []
+
+    def __call__(self, url, headers=None, timeout=None):
+        self.calls.append(url)
+        if url not in self.pages:
+            return FakeResponse(payload={}, status_code=404)
+        response = FakeResponse(payload={}, status_code=200)
+        response.text, response.encoding = self.pages[url], "utf-8"
+        return response
+
+
+def news_registry(body="허용"):
+    return {
+        "테스트일보": {"kind": "news", "status": "허용", "body": body, "rss": ["https://news.test/rss"]},
+        "막힌일보": {"kind": "news", "status": "금지", "body": "허용", "rss": ["https://blocked.test/rss"]},
+        "OpenDART": {"status": "허용"},
+    }
+
+
+def summary_llm(sentences):
+    return ScriptedLLM({"news": {"summary": sentences, "stocks": ["삼성전자", "남의회사"]}})
+
+
+def test_feed_parsing_and_article_text():
+    items = note_news.parse_feed(RSS)
+    assert [item["link"] for item in items][:2] == ["https://news.test/a/1", "https://news.test/a/2"]
+    atom = note_news.parse_feed(ATOM)
+    assert atom[0]["link"] == "https://news.test/b/1" and atom[0]["description"] == "요약"
+    assert note_news.parse_feed("not xml") == []
+    text = note_news.extract_article_text(ARTICLE)
+    assert "1,234억 달러" in text and "메뉴" not in text and "재배포" not in text and "var x" not in text
+    assert note_news.unsupported_numbers("수출은 1,234억 달러, 증가율 15%", text) == ["15"]
+
+
+def test_news_desk_reads_only_allowed_outlets_and_checks_numbers():
+    web = FakeWeb({"https://news.test/robots.txt": "User-agent: *\nDisallow: /a/2\n", "https://news.test/rss": RSS,
+                   "https://news.test/a/1": ARTICLE, "https://news.test/a/2": ARTICLE})
+    llm = summary_llm(["삼성전자 반도체 수출은 1,234억 달러였습니다.", "수출이 15% 늘었습니다.", "업황 회복 평가가 나왔습니다."])
+    desk = note_news.NewsDesk(news_registry(), llm, "m", UsageLedger(), http_get=web)
+    since, until = datetime(2026, 12, 7, 15, 30, tzinfo=KST), datetime(2026, 12, 8, 19, 40, tzinfo=KST)
+    result = desk.collect(since, until, ["삼성전자", "GS"])
+    titles = [item["title"] for item in result["items"]]
+    assert titles == ["삼성전자, 반도체 수출 늘어", "코스피 하락 마감"]  # held stock first; old and off-topic dropped
+    first, second = result["items"]
+    assert first["summary"] == ["삼성전자 반도체 수출은 1,234억 달러였습니다.", "업황 회복 평가가 나왔습니다."]
+    assert first["stocks"] == ["삼성전자"] and first["body_used"]
+    assert second["summary"] == [] and not second["body_used"]  # robots.txt disallows that article
+    assert "https://blocked.test/rss" not in web.calls
+    assert any("기사에 없는 숫자(15)" in note for note in result["notes"])
+    assert any("robots.txt가 막아" in note for note in result["notes"])
+    assert all(call["role"] == "news" for call in llm.calls) and len(llm.calls) == 1
+
+
+def test_news_titles_only_when_body_is_not_allowed():
+    web = FakeWeb({"https://news.test/robots.txt": "", "https://news.test/rss": RSS})
+    llm = summary_llm(["요약"])
+    desk = note_news.NewsDesk(news_registry(body="금지"), llm, "m", http_get=web)
+    result = desk.collect(datetime(2026, 12, 7, 15, 30, tzinfo=KST), datetime(2026, 12, 8, 19, 40, tzinfo=KST), ["삼성전자"])
+    assert len(result["items"]) == 2 and llm.calls == [] and "https://news.test/a/1" not in web.calls
+    assert note_news.NewsDesk({}, llm).collect(datetime.now(KST), datetime.now(KST), [])["status"] == "no_sources"
+
+
+def test_news_reaches_the_note_only_after_the_lock_and_never_the_verdict(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeDesk:
+        def __init__(self, registry, llm, model, ledger, max_articles=12):
+            pass
+
+        def collect(self, since, until, names):
+            seen["logged"] = [record["type"] for record in Store(tmp_path).iter_records()]
+            seen["since"] = since
+            return {"status": "ok", "notes": [], "items": [{
+                "outlet": "테스트일보", "title": "반도체 수출 늘어", "url": "https://news.test/a/1",
+                "published": "2026-12-08T17:00", "summary": ["기사 요약 문장입니다."], "stocks": ["삼성전자"],
+                "body_used": True}]}
+
+    monkeypatch.setattr(runner, "NewsDesk", FakeDesk)
+    monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=False, news_enabled=True)
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
+    outcome = run_once(tmp_path, RecordingPost(), settings=settings, llm=llm)
+    assert seen["logged"] == ["verdict", "decision_lock"] and seen["since"].hour == 15
+    assert outcome.note["news"]["items"][0]["title"] == "반도체 수출 늘어"
+    assert all("반도체 수출" not in call["user"] for call in llm.calls)
+    page = render_html(outcome.note, css="")
+    assert "오늘의 기사" in page and "판정에는 쓰지 않았습니다" in page and "https://news.test/a/1" in page

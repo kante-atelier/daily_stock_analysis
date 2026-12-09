@@ -154,6 +154,8 @@ def _texts(note: Dict[str, Any]) -> List[str]:
             texts += [item["text"] for item in stock[key]]
         texts += [card["label"] for card in stock["cards"]]
         texts.append(stock["status"])
+    for item in note.get("news", {}).get("items", []):
+        texts += [item["title"]] + list(item["summary"])
     return texts
 
 
@@ -191,6 +193,7 @@ def build_note(
     common_risk: Optional[Dict[str, Any]] = None,
     glossary: Optional[List[Term]] = None,
     registry: Optional[Dict[str, Dict[str, Any]]] = None,
+    news: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     frames = frames or {}
     registry = registry if registry is not None else load_registry()
@@ -221,9 +224,10 @@ def build_note(
         },
         "common_risk": common_risk or {},
         # Filled in later phases; the template shows nothing while these are empty.
+        "news": {"status": (news or {}).get("status", "not_run"), "items": list((news or {}).get("items", []))},
         "broadcast": {"status": "not_ready", "items": []},
         "scorecard": {"status": "not_ready"},
-        "ops_notes": list(ops_notes or []),
+        "ops_notes": list(ops_notes or []) + list((news or {}).get("notes", [])),
         "problems": problems,
         "excluded_cards": excluded,
         "disclaimer": DISCLAIMER,

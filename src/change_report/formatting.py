@@ -65,6 +65,8 @@ def format_evidence_line(card: EvidenceCard) -> str:
             meta.append(f"공표 {card.published_at}")
         elif card.published_precision == "date":
             meta.append(f"공표일 {card.published_at}(시각 미제공)")
+        elif card.published_precision == "first_seen":
+            meta.append(f"멀린 처음 확인 {card.published_at}(공표 날짜 미제공)")
         elif card.published_precision == "session_close":
             meta.append(f"장 마감 {card.published_at}")
     source = card.source + (f"←{card.origin}" if card.origin else "")

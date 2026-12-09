@@ -24,7 +24,7 @@ import requests
 from ..models import DataStatus, EvidenceCard, FetchResult, Security, Topic
 from ..tracking import Profiles
 from .base import ALLOWED, Provider, RunContext, UsageRights
-from .monthly import DENIED, MonthlyStats
+from .monthly import DENIED, NO_KEY, MonthlyStats
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class SectorProvider(Provider):
         problems: List[str] = []
         denied = 0  # parts that failed only for want of (or a refused) key
         if profile.eia and not self._key:
-            problems.append("미국 EIA: EIA_API_KEY 미설정")
+            problems.append(f"미국 EIA: {NO_KEY}(EIA_API_KEY)")
             denied += 1
         elif profile.eia:
             for series in profile.eia:
@@ -91,7 +91,7 @@ class SectorProvider(Provider):
                               self._monthly.kosis_cards(profile.kosis, security, ctx)):
             cards.extend(made)
             problems.extend(missing)
-            denied += sum(1 for line in missing if "미설정" in line or DENIED in line)
+            denied += sum(1 for line in missing if NO_KEY in line or DENIED in line)
         if not cards:
             status = DataStatus.NO_PERMISSION if problems and denied == len(problems) else DataStatus.FETCH_FAILED
             return self._result(topic, status, detail="; ".join(problems))

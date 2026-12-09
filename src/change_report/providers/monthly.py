@@ -39,6 +39,8 @@ TIMEOUT = 20
 BARRELS_PER_TON = 7.33  # average crude, used only for the per-barrel conversion
 SEEN_KEY = "monthly_seen"
 DENIED = "키 거부"
+NO_KEY = "키 없음"
+FIRST_SEEN = "first_seen"  # published_precision: the date Merlin first saw the month, not a release date
 
 HttpGet = Callable[..., Any]
 Month = Tuple[str, Dict[str, float]]  # ("2026-10", fields)
@@ -78,7 +80,7 @@ class MonthlyStats:
         if not items:
             return [], []
         if not self._customs_key:
-            return [], ["관세청 수출입: DATA_GO_KR_KEY 미설정"]
+            return [], [f"관세청 수출입: {NO_KEY}(DATA_GO_KR_KEY)"]
         cards: List[EvidenceCard] = []
         problems: List[str] = []
         for item in items:
@@ -98,8 +100,8 @@ class MonthlyStats:
         """Newest first. Two calls of 12 months each (the API allows one year per call)."""
         if hs in self._customs or f"customs:{hs}" in self._failed:
             return self._customs.get(hs, [])
-        by_month: Dict[str, Dict[str, float]] = {}
-        exact: Dict[str, Dict[str, float]] = {}
+        # month -> HS code -> fields. The portal may answer a 6-digit request with 10-digit sub-codes.
+        rows: Dict[str, Dict[str, Dict[str, float]]] = {}
         end_year, end_month = _month_shift(today.year, today.month, -1)
         for block in range(2):
             stop = _month_shift(end_year, end_month, -12 * block)
@@ -133,11 +135,15 @@ class MonthlyStats:
                 if row_code and not row_code.startswith(hs):
                     continue  # another item
                 fields = {name: _float(node.findtext(name)) or 0.0 for name in ("expDlr", "expWgt", "impDlr", "impWgt")}
-                target = exact if row_code in ("", hs) else by_month
-                bucket = target.setdefault(month, {name: 0.0 for name in fields})
+                bucket = rows.setdefault(month, {}).setdefault(row_code or hs, {name: 0.0 for name in fields})
                 for name, value in fields.items():
                     bucket[name] += value
-        merged = {**by_month, **exact}  # an exact HS row wins over summed sub-codes
+        merged: Dict[str, Dict[str, float]] = {}
+        for month, codes in rows.items():
+            # Sum one level only (the most aggregated one present), so a code and its own sub-codes never add up twice.
+            level = min(len(code) for code in codes)
+            merged[month] = {name: sum(fields[name] for code, fields in codes.items() if len(code) == level)
+                             for name in ("expDlr", "expWgt", "impDlr", "impWgt")}
         months = sorted(merged.items(), reverse=True)
         if not months:
             self._failed[f"customs:{hs}"] = "값 없음"
@@ -153,7 +159,7 @@ class MonthlyStats:
         is_new, seen = self._seen(ctx, f"customs:{hs}", month)
         common = dict(
             security=security.key, topic=Topic.SECTOR.value, source=CUSTOMS_SOURCE, source_url=CUSTOMS_PAGE,
-            collected_at=ctx.collected_at, published_at=seen, published_precision="date", category="월간 통계",
+            collected_at=ctx.collected_at, published_at=seen, published_precision=FIRST_SEEN, category="월간 통계",
             as_of=month, period=month, is_new=is_new,
         )
         note = f"최근 월 {month} · 멀린 처음 확인 {seen}" + (" · 새 달 자료" if is_new else "")
@@ -210,7 +216,7 @@ class MonthlyStats:
         if not items:
             return [], []
         if not self._kosis_key:
-            return [], ["KOSIS: KOSIS_API_KEY 미설정"]
+            return [], [f"KOSIS: {NO_KEY}(KOSIS_API_KEY)"]
         cards: List[EvidenceCard] = []
         problems: List[str] = []
         for item in items:

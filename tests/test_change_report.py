@@ -1873,7 +1873,7 @@ def test_sector_provider_builds_oil_cards_and_crack_proxy():
 
 
 # -- monthly official statistics (관세청, KOSIS) ------------------------------------
-from src.change_report.formatting import format_value  # noqa: E402
+from src.change_report.formatting import format_evidence_line, format_value  # noqa: E402
 from src.change_report.providers.monthly import CUSTOMS_URL, KOSIS_URL, SEEN_KEY  # noqa: E402
 
 S_OIL = Security(market="KR", code="010950", name="S-Oil")
@@ -1955,6 +1955,14 @@ def test_monthly_stats_build_latest_month_cards_with_year_on_year():
     assert all(card.kind != "event" and card.topic == "sector" for card in result.cards)
 
 
+def test_customs_never_adds_a_code_and_its_own_sub_codes_twice():
+    web = FakeMonthly(customs={"854232": [("2026.11", "854232", 10e9, 1, 0, 0), ("2026.11", "8542321010", 6e9, 1, 0, 0),
+                                          ("2026.11", "8542329000", 4e9, 1, 0, 0)]})
+    provider = SectorProvider(monthly_profiles(), "", http_get=web, customs_key="k")
+    cards = {card.metric: card for card in provider.fetch(Topic.SECTOR, SAMSUNG, make_ctx()).cards}
+    assert cards["sector:customs:854232:exp"].value == 100.0
+
+
 def test_monthly_crude_unit_price_sums_sub_codes():
     provider = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB), customs_key="k")
     cards = {card.metric: card for card in provider.fetch(Topic.SECTOR, S_OIL, make_ctx()).cards}
@@ -1984,7 +1992,11 @@ def test_monthly_cards_are_new_only_on_the_day_a_newer_month_appears():
 def test_monthly_stats_without_keys_or_with_errors_say_why():
     no_keys = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB)).fetch(Topic.SECTOR, SAMSUNG, make_ctx())
     assert no_keys.status == DataStatus.NO_PERMISSION
-    assert "DATA_GO_KR_KEY" in no_keys.detail and "KOSIS_API_KEY" in no_keys.detail
+    assert "DATA_GO_KR_KEY" in no_keys.detail and "KOSIS_API_KEY" in no_keys.detail and "키 없음" in no_keys.detail
+    # One key present, the other missing: still OK, but the missing part is named.
+    half = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB), customs_key="k").fetch(
+        Topic.SECTOR, SAMSUNG, make_ctx())
+    assert half.status == DataStatus.OK and half.detail == "KOSIS: 키 없음(KOSIS_API_KEY)"
 
     class Broken(FakeMonthly):
         def __call__(self, url, params=None, timeout=None):
@@ -2006,6 +2018,12 @@ def test_tracking_box_shows_month_release_date_and_new_flag():
                         published_at="2026-11-30", is_new=True, card_id="E9")
     box = _tracking_box(_tracking([card], load_registry(), Profiles({}), SAMSUNG.code))
     assert "2026-10월분 · 공표 2026-11-30" in box and "새 달" in box and "180.0" in box
+    customs = EvidenceCard(security=SAMSUNG.key, topic="sector", metric="sector:y", label="메모리 수출액(최근 월)",
+                           as_of="2026-10", source="관세청 수출입실적", value=343.0, unit="USD_100M", category="월간 통계",
+                           published_at="2026-12-09", published_precision="first_seen", is_new=False, card_id="E10")
+    box = _tracking_box(_tracking([customs], load_registry(), Profiles({}), SAMSUNG.code, "KOSIS: 키 없음(KOSIS_API_KEY)"))
+    assert "멀린 처음 확인 2026-12-09" in box and "공표" not in box and "자료 빠짐: KOSIS: 키 없음" in box
+    assert "멀린 처음 확인 2026-12-09" in format_evidence_line(customs) and "공표일" not in format_evidence_line(customs).replace("공표 날짜 미제공", "")
 
 
 def test_profile_wires_monthly_sources_to_the_right_stocks():

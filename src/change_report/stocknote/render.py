@@ -101,17 +101,19 @@ def _news_page(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> 
 
 def _tracking_box(tracking: Dict[str, Any]) -> str:
     cards, untracked = tracking.get("cards") or [], tracking.get("untracked") or []
-    if not cards and not untracked:
+    missing = tracking.get("missing") or []
+    if not cards and not untracked and not missing:
         return ""
 
     def when(card: Dict[str, Any]) -> str:
         if not card.get("monthly"):
             return _e(card["as_of"])
-        text = f'{_e(card["as_of"])}월분 · 공표 {_e(card.get("released") or "미표시")}'
+        text = f'{_e(card["as_of"])}월분 · {_e(card.get("released_label") or "공표")} {_e(card.get("released") or "미표시")}'
         return text + (' · <b class="new-month">새 달</b>' if card.get("fresh") else "")
 
     rows = [f'<li>{_e(card["label"])}: <b>{_e(card["value"])}</b> <span class="small">({when(card)} · '
             f'{_e(card["source"])} {_e(card["id"])})</span></li>' for card in cards]
+    rows += [f'<li class="untracked">자료 빠짐: {_e(line)}</li>' for line in missing]
     rows += [f'<li class="untracked">미추적: {_e(item.get("item", ""))} <span class="small">({_e(item.get("reason", ""))})</span></li>'
              for item in untracked]
     return '<div class="tracking"><h3>특별 추적</h3><ul>' + "".join(rows) + "</ul></div>"

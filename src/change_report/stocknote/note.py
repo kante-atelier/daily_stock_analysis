@@ -15,7 +15,7 @@ from ..analysis import HOLD, StockAnalysis
 from ..collector import EvidenceDeck
 from ..formatting import format_value
 from ..markets import STOCK_TOPICS, MarketSpec
-from ..models import STATUS_LABEL_KO, TOPIC_LABEL_KO, EvidenceCard, market_key
+from ..models import STATUS_LABEL_KO, TOPIC_LABEL_KO, EvidenceCard, Topic, market_key
 from ..report import DISCLAIMER, WEEKDAYS_KO, fact_lines, joker_line, market_summary_lines, outlook_text, status_tag
 from ..providers.kr_dart import RELATED_NOTE
 from ..source_check import CheckedStatement
@@ -85,7 +85,7 @@ def _statements(items: List[CheckedStatement], problems: List[str], where: str,
     return kept
 
 
-def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str) -> Dict[str, Any]:
+def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str, missing: str = "") -> Dict[str, Any]:
     """Special tracking box: industry indicators, related-company filings, and what is not tracked yet."""
     picked = [card for card in cards
               if card.topic == "sector" or (card.kind == "event" and card.note.startswith(RELATED_NOTE))]
@@ -93,9 +93,10 @@ def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str
     for card in picked:
         row = _card(card, registry)
         if card.category == "월간 통계":  # monthly: say when it came out, and flag a newly arrived month
-            row.update(monthly=True, released=card.published_at, fresh=card.is_new)
+            row.update(monthly=True, released=card.published_at, fresh=card.is_new,
+                       released_label="멀린 처음 확인" if card.published_precision == "first_seen" else "공표")
         rows.append(row)
-    return {"cards": rows,
+    return {"cards": rows, "missing": [part.strip() for part in missing.split(";") if part.strip()],
             "untracked": [dict(item) for item in profiles.get(code).untracked]}
 
 
@@ -162,7 +163,8 @@ def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, regist
         "data_status": status_bits,
         "cards": [_card(card, registry) for card in cards],
         "chart": chart,
-        "tracking": _tracking(cards, registry, profiles or Profiles(), security.code),
+        "tracking": _tracking(cards, registry, profiles or Profiles(), security.code,
+                              getattr(deck.status(security.key, Topic.SECTOR), "detail", "")),
     }
 
 

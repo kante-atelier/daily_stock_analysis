@@ -255,6 +255,8 @@ def render_stock(
             bit += f"({result.fallback_from} 실패, {result.provider}로 대체 수집)"
         if result.detail and result.status in _BAD_STATUS + (DataStatus.UNSUPPORTED,):
             bit += f"({result.detail})"
+        elif result.detail and topic == Topic.SECTOR:
+            bit += f"(일부 빠짐: {result.detail})"
         status_bits.append(bit)
     body += ["", "<b>자료 상태</b>", _esc(" · ".join(status_bits))]
     if analysis.dropped:

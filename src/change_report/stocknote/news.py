@@ -21,7 +21,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
@@ -38,6 +38,8 @@ USER_AGENT = "MerlinPersonalNoteBot/1.0 (personal, non-commercial; RSS reader)"
 TIMEOUT = 15
 MAX_ARTICLE_CHARS = 6000
 MIN_PARAGRAPH = 40
+# Lines that are site furniture, not article text (copyright notice, 한국경제 login banner).
+BOILERPLATE_MARKERS = ("무단", "재배포", "로그인하고 더 다양한 뉴스 서비스")
 MARKET_WORDS = (
     "코스피", "코스닥", "증시", "주가", "외국인", "기관", "환율", "금리", "반도체", "유가", "공매도",
     "실적", "영업이익", "수출", "한국은행", "연준", "FOMC", "배당", "IPO", "상장",
@@ -118,17 +120,27 @@ def parse_feed(xml_text: str) -> List[Dict[str, str]]:
     return items
 
 
+# Korean feeds that omit the offset mean Korean time.
+FEED_DEFAULT_TZ = timezone(timedelta(hours=9))
+
+
 def _parse_time(text: str) -> Optional[datetime]:
+    """Feed time as an aware datetime, or None. Never naive: callers compare with aware times."""
     if not text:
         return None
+    parsed: Optional[datetime] = None
+    # RFC 822 allows "+0900"; some feeds (매일경제) write "+09:00", which email.utils reads as naive.
+    rfc = re.sub(r"([+-]\d{2}):(\d{2})\s*$", r"\1\2", text.strip())
     try:
-        return parsedate_to_datetime(text)
+        parsed = parsedate_to_datetime(rfc)
     except (TypeError, ValueError, IndexError):
-        pass
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
+        try:
+            parsed = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=FEED_DEFAULT_TZ)
+    return parsed
 
 
 def _strip_tags(text: str) -> str:
@@ -138,19 +150,38 @@ def _strip_tags(text: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", html.unescape(text)).strip()
 
 
+def _inner_block(page: str, opening: "re.Match[str]") -> str:
+    """Inner HTML of the element opened by ``opening``, up to its matching closing tag."""
+    tag = opening.group(1).lower()
+    depth, pos = 1, opening.end()
+    pattern = re.compile(rf"(?is)<(/?){tag}\b[^>]*>")
+    for found in pattern.finditer(page, pos):
+        depth += -1 if found.group(1) else 1
+        if depth == 0:
+            return page[pos:found.start()]
+    return page[pos:]
+
+
 def extract_article_text(page: str, limit: int = MAX_ARTICLE_CHARS) -> str:
     """Main text of a news page: the article container if marked, else long paragraphs."""
     page = re.sub(r"(?is)<(script|style|noscript|header|footer|nav|aside|form|figure)[^>]*>.*?</\1>", " ", page or "")
-    candidates = re.findall(
-        r'(?is)<(?:article|div|section)[^>]*(?:itemprop="articleBody"|id="(?:article[-_]?(?:body|txt|view)?|articletxt|news[-_]?body|newsct_article)"|class="[^"]*(?:article[-_]?(?:body|txt|view)|news[-_]?body)[^"]*")[^>]*>(.*?)</(?:article|div|section)>',
-        page,
-    )
+    # The container's whole inner HTML, nested <div>s included (매일경제 puts a photo <div> first).
+    candidates = [
+        _inner_block(page, match)
+        for match in re.finditer(
+            r'(?is)<(article|div|section)[^>]*(?:itemprop="articleBody"|id="(?:article[-_]?(?:body|txt|view)?|articletxt|news[-_]?body|newsct_article)"|class="[^"]*(?:article[-_]?(?:body|txt|view)|news[-_]?body)[^"]*")[^>]*>',
+            page,
+        )
+    ]
     if not candidates:
         candidates = re.findall(r"(?is)<article[^>]*>(.*?)</article>", page)
     source = max(candidates, key=len) if candidates else page
     paragraphs = re.split(r"(?:\n\s*){1,}|(?i:</p>|<br\s*/?>)", source)
     lines = [_strip_tags(part) for part in paragraphs]
-    lines = [line for line in lines if len(line) >= MIN_PARAGRAPH and "무단" not in line and "재배포" not in line]
+    lines = [
+        line for line in lines
+        if len(line) >= MIN_PARAGRAPH and not any(marker in line for marker in BOILERPLATE_MARKERS)
+    ]
     return "\n".join(lines)[:limit]
 
 

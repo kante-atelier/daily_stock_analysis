@@ -202,6 +202,9 @@ def run(
         )
 
     state["watch_codes"] = [security.code for security in spec.securities]
+    if spec.combined_close_time and now.date() == trade_date and now.strftime("%H:%M") < spec.combined_close_time:
+        # Stock closes are the combined KRX+NXT last trade; before NXT closes they are still moving.
+        ops_notes.append(f"넥스트레이드 마감({spec.combined_close_time}) 전에 실행: 종목 종가·거래량이 확정 전 값")
     ctx = RunContext(
         market=spec.code,
         trade_date=trade_date,

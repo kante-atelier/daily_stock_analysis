@@ -39,6 +39,14 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def notion_page_id(value: str) -> str:
+    """The 32-hex page id from a pasted Notion link or id (dashes and ?query allowed); else as given."""
+    raw = (value or "").strip()
+    segment = raw.split("?")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+    found = re.search(r"([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$", segment, re.I)
+    return "".join(found.groups()).lower() if found else raw
+
+
 def _env_bool(name: str, default: bool) -> bool:
     return _env(name, "true" if default else "false").lower() not in ("0", "false", "no", "off")
 
@@ -173,7 +181,7 @@ class Settings:
             stocknote_enabled=_env_bool("STOCKNOTE_ENABLED", True),
             send_time=_env("CHANGE_REPORT_SEND_TIME", "20:30"),
             notion_token=_env("NOTION_TOKEN"),
-            notion_parent_page_id=_env("NOTION_PARENT_PAGE_ID"),
+            notion_parent_page_id=notion_page_id(_env("NOTION_PARENT_PAGE_ID")),
             news_enabled=_env_bool("NEWS_ENABLED", True),
             news_max_articles=max(0, _env_int("NEWS_MAX_ARTICLES", 12)),
         )

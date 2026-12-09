@@ -45,6 +45,7 @@ class MarketSpec:
     securities: List[Security] = field(default_factory=list)
     providers: List[Provider] = field(default_factory=list)  # priority order
     planned_notes: Dict[str, str] = field(default_factory=dict)  # topic -> why unsupported
+    combined_close_time: str = ""  # HH:MM when the day's stock prices stop moving (KR: NXT close)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -93,8 +94,9 @@ def _build_kr(settings: Settings) -> MarketSpec:
         currency="KRW",
         calendar="XKRX",
         report_time="20:30",
-        session_label="정규장 종가 기준",
-        session_note="KRX 애프터마켓(16~20시)은 아직 거래 중이며 이 보고서에 반영되지 않았습니다.",
+        session_label="통합 시세 기준(KRX+NXT)",
+        session_note="종목 종가·거래량은 KRX 정규장과 넥스트레이드(NXT, 20시 마감)를 합친 값입니다. 코스피는 KRX 지수입니다.",
+        combined_close_time="20:00",
         securities=[Security(market="KR", code=code, name=name) for code, name in settings.watchlist],
         providers=[
             FdrPriceProvider(),

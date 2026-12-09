@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -236,7 +236,7 @@ def test_price_provider_builds_cards_and_derived_inputs():
     assert cards["change_pct"].value == pytest.approx(10.0)
     assert cards["change_pct"].inputs == [cards["close"].card_id, cards["prev_close"].card_id]
     assert cards["volume_ratio"].value == pytest.approx(3.0)
-    assert cards["close"].origin == "네이버 금융 일별 시세"
+    assert cards["close"].origin == "네이버 금융 일별 시세(KRX+NXT 통합)"
 
 
 def test_price_provider_stale_or_empty_is_never_ok():
@@ -1001,6 +1001,35 @@ def test_provider_fallback_is_recorded_and_shown(tmp_path):
     assert next(Store(tmp_path).iter_records())["data_status"]["price"]["fallback_from"] == "fake"
 
 
+def test_kr_stock_prices_are_labelled_combined_and_yfinance_backs_up_the_index_only():
+    # Measured 2026-12-09: Naver/FDR stock rows are KRX+NXT combined, yfinance .KS rows are not.
+    from src.change_report.markets import build_market
+    from src.change_report.providers.kr_price import YfinancePriceProvider
+
+    spec = build_market("KR", Settings())
+    assert [p.name for p in spec.providers_for(Topic.PRICE)] == ["FinanceDataReader"]
+    assert [p.name for p in spec.providers_for(Topic.INDEX)] == ["FinanceDataReader", "yfinance"]
+    assert not YfinancePriceProvider(reader=lambda *a: price_frame()).supports(Topic.PRICE)
+    assert "NXT" in spec.session_label
+    ctx = make_ctx()
+    cards = {c.metric: c for c in FdrPriceProvider(reader=lambda *a: price_frame()).fetch(Topic.PRICE, SAMSUNG, ctx).cards}
+    assert "KRX+NXT" in cards["close"].label and cards["close"].published_at.endswith("20:00 KST")
+    assert "KRX+NXT" in cards["volume"].label
+    index = {c.metric: c for c in FdrPriceProvider(reader=lambda *a: price_frame()).fetch(Topic.INDEX, None, ctx).cards}
+    assert index["close"].label == "코스피 정규장 종가" and index["close"].published_at.endswith("15:30 KST")
+    assert spec.combined_close_time == "20:00"
+
+
+def test_run_before_the_nxt_close_is_flagged(tmp_path):
+    early_spec, late_spec = fake_spec(), fake_spec()
+    early_spec.combined_close_time = late_spec.combined_close_time = "20:00"
+    early = run_once(tmp_path / "early", RecordingPost(), spec=early_spec, dry_run=True)
+    late = run_once(tmp_path / "late", RecordingPost(), spec=late_spec, dry_run=True,
+                    now=datetime(2026, 12, 8, 20, 5, tzinfo=KST))
+    assert any("넥스트레이드 마감(20:00) 전에 실행" in note for note in early.notes)
+    assert not any("넥스트레이드" in note for note in late.notes)
+
+
 # -- joker ----------------------------------------------------------------------------
 ORIGINAL = "제 1 조 (목적) 본 계약의 공급 금액은 1,234,567 백만원 이며 계약 기간은 내년 말까지 이다. 발행 주식 수 50,000 주."
 
@@ -1652,6 +1681,41 @@ def test_feed_parsing_and_article_text():
     text = note_news.extract_article_text(ARTICLE)
     assert "1,234억 달러" in text and "메뉴" not in text and "재배포" not in text and "var x" not in text
     assert note_news.unsupported_numbers("수출은 1,234억 달러, 증가율 15%", text) == ["15"]
+
+
+def test_article_text_keeps_paragraphs_after_a_nested_photo_block():
+    # 매일경제: the articleBody <div> opens with a nested photo <div>; text used to be cut at its </div>.
+    page = (
+        '<div class="news_cnt_detail_wrap" itemprop="articleBody"><div class="thumb_area"><figure><div class="thumb">'
+        '<img src="x.jpg"></div></figure></div>'
+        "<p>코레일 노사 간 임금·단체협약 협상이 노조의 파업을 목전에 두고 막판까지 이어지고 있는 상황입니다.</p>"
+        "<p>로그인하고 더 다양한 뉴스 서비스를 이용해 보세요. 스크랩, 광고 없이 보기, 기자 구독 기능.</p>"
+        '</div><div class="box_editor_wrap"><p>이 기자의 다른 기사 목록을 보여 주는 영역이며 본문이 아닌 부분입니다.</p></div>'
+    )
+    text = note_news.extract_article_text(page)
+    assert text.startswith("코레일 노사") and "로그인" not in text and "다른 기사" not in text
+
+
+def test_notion_parent_accepts_a_pasted_link():
+    from src.change_report.settings import notion_page_id
+
+    page = "2a1b3c4d5e6f47a8b9c0d1e2f3a4b5c6"
+    link = "https://www.notion.so/ws/%EB%A9%80%EB%A6%B0-%EB%85%B8%ED%8A%B8-" + page + "?source=copy_link"
+    assert notion_page_id(link) == page
+    assert notion_page_id("2a1b3c4d-5e6f-47a8-b9c0-d1e2f3a4b5c6") == page
+    assert notion_page_id(page.upper()) == page
+    assert notion_page_id("https://www.notion.so/" + page + "?pvs=4") == page
+    assert notion_page_id("") == ""
+
+
+def test_feed_times_are_always_timezone_aware():
+    # 매일경제 writes "+09:00"; email.utils alone returns a naive time, which crashed the comparison.
+    mk = note_news._parse_time("Thu, 10 Dec 2026 00:09:38 +09:00")
+    assert mk is not None and mk.utcoffset() == timedelta(hours=9) and mk.hour == 0
+    assert note_news._parse_time("Wed, 09 Dec 2026 23:42:51 +0900").utcoffset() == timedelta(hours=9)
+    assert note_news._parse_time("2026-12-09T10:00:00").utcoffset() == timedelta(hours=9)
+    assert note_news._parse_time("2026-12-09T01:00:00Z").utcoffset() == timedelta(0)
+    assert note_news._parse_time("not a date") is None
 
 
 def test_news_desk_reads_only_allowed_outlets_and_checks_numbers():

@@ -332,7 +332,7 @@ def build(name: str, scenario: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
     ]
     spec = MarketSpec(
         code="KR", name="한국", timezone="Asia/Seoul", currency="KRW", calendar="XKRX", report_time="20:30",
-        session_label="정규장 종가 기준", session_note="KRX 애프터마켓(16~20시)은 이 노트에 반영되지 않았습니다.",
+        session_label="통합 시세 기준(KRX+NXT)", session_note="종목 종가·거래량은 KRX 정규장과 넥스트레이드(NXT, 20시 마감)를 합친 값입니다. 코스피는 KRX 지수입니다.",
         securities=[Security(market="KR", code=code, name=label) for code, label in parse_watchlist(DEFAULT_KR_WATCHLIST)],
         providers=providers,
     )

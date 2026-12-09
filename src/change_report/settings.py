@@ -113,6 +113,11 @@ class Settings:
     ecos_api_key: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    # 주식노트 (PDF note). Empty send_time = send as soon as the run is done.
+    stocknote_enabled: bool = True
+    send_time: str = ""
+    notion_token: str = ""
+    notion_parent_page_id: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -160,4 +165,8 @@ class Settings:
             ecos_api_key=_env("ECOS_API_KEY"),
             telegram_bot_token=_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=_env("TELEGRAM_CHAT_ID"),
+            stocknote_enabled=_env_bool("STOCKNOTE_ENABLED", True),
+            send_time=_env("CHANGE_REPORT_SEND_TIME", "20:30"),
+            notion_token=_env("NOTION_TOKEN"),
+            notion_parent_page_id=_env("NOTION_PARENT_PAGE_ID"),
         )

@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""Make the note files and deliver each channel at most once per report id.
+
+Ledger (in run state, key ``stocknote``)::
+
+    {report_id: {"lock": hash, "pdf": "notes/<id>.pdf" | "", "telegram": sent_at | "",
+                 "notion": page_id | "", "notion_tries": n, "created": iso}}
+
+Telegram is tried once per run: if the PDF cannot go, the plain text report
+goes instead, so a PDF is never sent later on top of it. Notion is retried at
+later runs (up to NOTION_MAX_TRIES) because the archive has no time pressure.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .lock import verify_note
+from .notion import NotionArchive
+from .pdf import html_to_pdf
+from .render import render_html
+
+logger = logging.getLogger(__name__)
+
+NOTES_DIR = "notes"
+NOTION_MAX_TRIES = 5
+LEDGER_KEEP = 60
+
+
+@dataclass
+class NoteFiles:
+    note_path: Path
+    html_path: Path
+    pdf_path: Optional[Path]
+    problems: List[str] = field(default_factory=list)
+
+
+def ledger(state: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    return state.setdefault("stocknote", {})
+
+
+def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool = True) -> NoteFiles:
+    """Write note.json and HTML, then the PDF. The PDF is skipped if the lock does not match."""
+    folder = Path(data_dir) / NOTES_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    rid = note["report_id"]
+    note_path, html_path = folder / f"{rid}.json", folder / f"{rid}.html"
+    note_path.write_text(json.dumps(note, ensure_ascii=False, indent=1), encoding="utf-8")
+    html_text = render_html(note)
+    html_path.write_text(html_text, encoding="utf-8")
+    files = NoteFiles(note_path, html_path, None)
+    if note.get("lock", {}).get("hash") != locked_hash or not verify_note(note):
+        files.problems.append("판정 잠금 불일치: 주식노트 PDF를 만들지 않고 글 보고서로 보냄")
+        logger.error("Decision lock mismatch for %s; PDF skipped", rid)
+        return files
+    if pdf:
+        files.pdf_path = html_to_pdf(html_text, folder / f"{rid}.pdf")
+        if files.pdf_path is None:
+            files.problems.append("PDF를 만들지 못해 글 보고서로 보냄")
+    return files
+
+
+def caption(note: Dict[str, Any]) -> str:
+    verdicts = " · ".join(f"{item['name']} {item['verdict']}" for item in note["summary"]["verdicts"])
+    return f"<b>🧙 멀린 주식노트 {note['trade_date']}({note['weekday']})</b>\n{verdicts}"
+
+
+def record(state: Dict[str, Any], note: Dict[str, Any], files: NoteFiles, data_dir: Path, now: datetime) -> Dict[str, Any]:
+    entry = ledger(state).setdefault(note["report_id"], {
+        "lock": note["lock"]["hash"], "pdf": "", "telegram": "", "notion": "", "notion_tries": 0,
+        "created": now.isoformat(timespec="seconds"),
+    })
+    if files.pdf_path is not None:
+        entry["pdf"] = str(Path(files.pdf_path).relative_to(Path(data_dir)))
+    state["stocknote"] = dict(sorted(ledger(state).items())[-LEDGER_KEEP:])
+    return state["stocknote"][note["report_id"]]
+
+
+def save_to_notion(entry: Dict[str, Any], note: Dict[str, Any], archive: NotionArchive, data_dir: Path) -> Optional[str]:
+    """Create the Notion page once. Returns the page id when this call created it."""
+    if entry.get("notion") or not archive.configured or entry.get("notion_tries", 0) >= NOTION_MAX_TRIES:
+        return None
+    entry["notion_tries"] = entry.get("notion_tries", 0) + 1
+    pdf_path = Path(data_dir) / entry["pdf"] if entry.get("pdf") else None
+    page_id = archive.save(note, pdf_path)
+    if page_id:
+        entry["notion"] = page_id
+    return page_id
+
+
+def retry_notion(state: Dict[str, Any], archive: NotionArchive, data_dir: Path) -> List[str]:
+    """Earlier notes that are not in Notion yet. Returns notes for the header."""
+    notes: List[str] = []
+    if not archive.configured:
+        return notes
+    for rid, entry in sorted(ledger(state).items()):
+        if entry.get("notion") or entry.get("notion_tries", 0) >= NOTION_MAX_TRIES:
+            continue
+        path = Path(data_dir) / NOTES_DIR / f"{rid}.json"
+        if not path.exists():
+            continue
+        note = json.loads(path.read_text(encoding="utf-8"))
+        if save_to_notion(entry, note, archive, data_dir):
+            notes.append(f"노션에 늦게 저장함: {rid}")
+    return notes

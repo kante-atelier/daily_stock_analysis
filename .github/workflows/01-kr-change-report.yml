@@ -18,15 +18,17 @@ on:
         type: boolean
         default: false
 
+# Nothing is written back to the repository: this fork is public, and verdict
+# records are personal data that stay on the owner's computer. A manual run
+# here keeps no history (no duplicate-send check, no carried verdicts).
 permissions:
-  contents: write   # to store the verdict log on the change-report-data branch
+  contents: read
 
 concurrency:
   group: kr-change-report
   cancel-in-progress: false
 
 env:
-  DATA_BRANCH: change-report-data
   DATA_DIR: data/change_report
 
 jobs:
@@ -45,19 +47,6 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-change-report.txt
 
-      - name: Restore verdict log and state
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          mkdir -p "$(dirname "$DATA_DIR")"
-          if git ls-remote --exit-code --heads "$remote" "$DATA_BRANCH" >/dev/null 2>&1; then
-            git clone --quiet --depth 1 --branch "$DATA_BRANCH" "$remote" "$DATA_DIR"
-          else
-            git init --quiet --initial-branch "$DATA_BRANCH" "$DATA_DIR"
-            git -C "$DATA_DIR" remote add origin "$remote"
-          fi
-
       - name: Run change report
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -75,6 +64,9 @@ jobs:
           # The joker (Codex CLI) and Hermes live on the owner's computer only.
           JOKER_BACKEND: "off"
           HERMES_ENABLED: "false"
+          # No PDF note here (no browser, no archive): the plain text report is sent at once.
+          STOCKNOTE_ENABLED: "false"
+          CHANGE_REPORT_SEND_TIME: "off"
           CHANGE_REPORT_DATA_DIR: ${{ env.DATA_DIR }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -85,17 +77,3 @@ jobs:
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           [ "$NO_AI" = "true" ] && args+=(--no-ai)
           python scripts/kr_change_report.py "${args[@]}"
-
-      - name: Save verdict log and state
-        if: always()
-        run: |
-          cd "$DATA_DIR"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "Nothing to save"
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit --quiet -m "data: KR change report $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push --quiet origin "HEAD:$DATA_BRANCH"

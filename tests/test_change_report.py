@@ -562,11 +562,11 @@ def test_run_sends_logs_and_dedupes(tmp_path):
 
     store = Store(tmp_path)
     records = list(store.iter_records())
-    assert [record["type"] for record in records] == ["verdict", "delivery"]
+    assert [record["type"] for record in records] == ["verdict", "decision_lock", "delivery"]
     verdict = records[0]
     assert verdict["analysis"]["verdict"] == "상승" and verdict["close"] == 110.0
     assert verdict["cutoff"].startswith("2026-12-08T18:05") and verdict["usage"][0]["role"] == "analyst"
-    assert records[1]["ok"] is True and records[1]["sent_at"]
+    assert records[2]["ok"] is True and records[2]["sent_at"] and records[2]["format"] == "text"
     assert store.verify_chain() == (True, [])
 
     # Same report is not sent twice.
@@ -630,7 +630,7 @@ def test_broadcast_reference_is_attached_after_verdict_is_logged(tmp_path, monke
     monkeypatch.setattr(runner, "broadcast_reference", fake_reference)
     llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
     outcome = run_once(tmp_path, RecordingPost(), llm=llm)
-    assert seen["logged_first"] == ["verdict"]
+    assert seen["logged_first"] == ["verdict", "decision_lock"]
     assert "참고: 방송 의견" in outcome.messages[1] and "방송 A" in outcome.messages[1]
     assert all("방송" not in call["user"] for call in llm.calls)
 
@@ -1399,3 +1399,202 @@ def test_periodic_report_makes_same_basis_financial_cards_then_background(tmp_pa
     assert "삼성전자 매출액(연결·누적) | 900원" in table and "배경 자료(오늘의 변화 아님)" in table
     issue = {"expires_on": "2027-01-08"}
     assert triage(Settings(), deck, spec.securities[0], TRADE_DATE, issue).level == "quiet"
+
+
+# -- 주식노트 (PDF note) ----------------------------------------------------------
+from src.change_report.stocknote import charts as note_charts  # noqa: E402
+from src.change_report.stocknote import publish as note_publish  # noqa: E402
+from src.change_report.stocknote.glossary import find_terms, load_glossary  # noqa: E402
+from src.change_report.stocknote.lock import lock_hash, verify_note  # noqa: E402
+from src.change_report.stocknote.notion import NotionArchive  # noqa: E402
+from src.change_report.stocknote.render import render_html  # noqa: E402
+from src.change_report.stocknote.sources import is_allowed, load_registry, status_of  # noqa: E402
+from src.change_report.stocknote.tokens import resolve, stray_numbers  # noqa: E402
+
+FAKE_REGISTRY = {"fake": {"status": "허용", "use": "테스트"}}
+
+
+def note_for(tmp_path, registry=None, llm=None):
+    outcome = run_once(tmp_path, RecordingPost(), dry_run=True, llm=llm)
+    deck = collect(fake_spec(), make_ctx())
+    from src.change_report.stocknote.note import build_note
+
+    return build_note(
+        fake_spec(), deck, TRADE_DATE, datetime(2026, 12, 8, 18, 5, tzinfo=KST), outcome.analyses,
+        report_key="KR|2026-12-08|v1", locked_at="2026-12-08T18:05:00+09:00",
+        registry=FAKE_REGISTRY if registry is None else registry,
+    )
+
+
+def test_tokens_resolve_cards_and_flag_numbers_typed_by_the_ai():
+    deck = collect(fake_spec(), make_ctx())
+    text, problems = resolve("등락률은 {{E4.value}}, 표시는 {{E4}}, 이름은 {{E4.label}}", deck.get)
+    assert problems == [] and "+10.00%, 표시는 +10.00%[E4], 이름은 등락률" in text
+    assert stray_numbers("등락률은 {E4}이고 {{E3.value}}였다") == []
+    assert stray_numbers("등락률은 10%였다") == ["10%였다"]
+    assert resolve("{{E99}} 값", deck.get)[1] == ["없는 카드: E99"]
+
+
+def test_source_registry_blocks_unknown_and_banned_sources():
+    registry = load_registry()
+    assert is_allowed("OpenDART", registry) and not is_allowed("구글 뉴스 RSS", registry)
+    assert status_of("처음 보는 공급원", registry) == "미확인" and not is_allowed("언론사 RSS", registry)
+
+
+def test_note_numbers_come_from_cards_and_lock_detects_edits(tmp_path):
+    note = note_for(tmp_path)
+    stock = note["stocks"][0]
+    assert note["report_id"] == "KR-2026-12-08-DAILY-V1" and stock["verdict"] == "상승"
+    assert "+10.00%[E4]" in stock["changes"][0]["text"] and note["problems"] == []
+    assert verify_note(note) and note["lock"]["hash"] == lock_hash(note["report_id"], note["stocks"])
+    stock["verdict"] = "하락"  # an edit after the lock
+    assert not verify_note(note)
+
+
+def test_note_drops_cards_and_sentences_from_unapproved_sources(tmp_path):
+    note = note_for(tmp_path, registry={})  # "fake" is not listed -> 미확인 -> blocked
+    stock = note["stocks"][0]
+    assert stock["cards"] == [] and note["sources"] == []
+    assert not any("[E" in line for line in note["market"]["lines"])
+    assert stock["changes"] == [] and any("허용되지 않은 출처" in problem for problem in note["problems"])
+    assert {item["status"] for item in note["excluded_cards"]} == {"미확인"}
+
+
+def test_glossary_explains_each_term_that_appears_once_at_two_depths():
+    glossary = load_glossary()
+    found = find_terms(["MTS로 주문했다. 공시가 나왔다. MTS 화면", "볼린저 밴드 아래", "PERIOD는 무관"], glossary)
+    assert [term.id for term in found] == ["mts", "disclosure", "bollinger"]
+    assert [term.level for term in found] == ["short", "short", "long"]
+    assert found[2].long and found[2].chart == "bollinger"
+
+
+def test_charts_are_computed_from_raw_rows():
+    stock, index = price_frame(rows=40), price_frame(rows=40, closes=[200.0] * 39 + [202.0])
+    relative = note_charts.relative_chart(stock, index, "삼성전자")
+    assert relative["series"][0]["values"][-1] == 10.0 and relative["series"][1]["values"][-1] == 1.0
+    band = note_charts.bollinger_chart(stock, "삼성전자")
+    assert band["series"][0]["values"][-1] == 110.0 and band["series"][2]["values"][-1] > 100.5
+    assert note_charts.relative_chart(None, index, "x") is None and note_charts.bollinger_chart(price_frame(rows=5, closes=[1.0] * 5), "x") is None
+    assert note_charts.render_svg(relative).startswith("<svg") and "polyline" in note_charts.render_svg(band)
+
+
+def test_render_html_shows_verdicts_terms_and_lock(tmp_path):
+    note = note_for(tmp_path)
+    page = render_html(note, css="")
+    assert "멀린 주식노트" in page and "삼성전자" in page and '<sup class="ref">E4</sup>' in page
+    assert "용어 풀이" in page and "<b>종가</b>" in page and page.count("<b>종가</b>") == 1
+    assert note["lock"]["hash"][:16] in page and "<script" not in page
+
+
+class FileRecordingPost(RecordingPost):
+    """Telegram stand-in that also accepts sendDocument."""
+
+    def __init__(self, ok=True, document_ok=True):
+        super().__init__(ok)
+        self.document_ok, self.documents = document_ok, []
+
+    def __call__(self, url, json=None, data=None, files=None, timeout=None):
+        if files is not None:
+            self.documents.append({"url_kind": url.rsplit("/", 1)[-1], "data": data, "name": files["document"][0]})
+            return FakeResponse(payload={"ok": self.document_ok}, status_code=200 if self.document_ok else 500)
+        return super().__call__(url, json=json, timeout=timeout)
+
+
+def fake_pdf(monkeypatch):
+    def writer(html_text, out_path, timeout_ms=60000):
+        out_path.write_bytes(b"%PDF-1.4 fake")
+        return out_path
+
+    monkeypatch.setattr(note_publish, "html_to_pdf", writer)
+
+
+def test_pdf_note_is_sent_once_with_a_short_summary(tmp_path, monkeypatch):
+    fake_pdf(monkeypatch)
+    monkeypatch.setattr(runner, "_sleep", lambda seconds: None)
+    post = FileRecordingPost()
+    outcome = run_once(tmp_path, post)
+    assert outcome.status == "sent" and outcome.delivery_format == "pdf"
+    assert len(post.payloads) == 1 and "오늘의 판정" in post.payloads[0]["text"]  # header only, no long text
+    assert len(post.documents) == 1 and post.documents[0]["url_kind"] == "sendDocument"
+    assert post.documents[0]["name"] == "KR-2026-12-08-DAILY-V1.pdf" and "삼성전자 상승" in post.documents[0]["data"]["caption"]
+    state = Store(tmp_path).load_state()
+    entry = state["stocknote"]["KR-2026-12-08-DAILY-V1"]
+    assert entry["telegram"] and entry["pdf"] == "notes/KR-2026-12-08-DAILY-V1.pdf"
+    assert (tmp_path / "notes" / "KR-2026-12-08-DAILY-V1.json").exists()
+    delivery = [record for record in Store(tmp_path).iter_records() if record["type"] == "delivery"][0]
+    assert delivery["format"] == "pdf" and delivery["note_id"] == "KR-2026-12-08-DAILY-V1"
+    # A second run the same day sends nothing again.
+    assert run_once(tmp_path, post).status == "skipped" and len(post.documents) == 1
+
+
+def test_pdf_failure_falls_back_to_the_text_report(tmp_path, monkeypatch):
+    fake_pdf(monkeypatch)
+    monkeypatch.setattr(runner, "_sleep", lambda seconds: None)
+    post = FileRecordingPost(document_ok=False)
+    outcome = run_once(tmp_path, post)
+    assert outcome.status == "sent" and outcome.delivery_format == "text"
+    assert len(post.payloads) >= 2 and "+10.00%[E4]" in post.payloads[1]["text"]
+    # Without a PDF renderer the plain report still goes out.
+    other = tmp_path / "other"
+    monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
+    plain = run_once(other, FileRecordingPost(), settings=Settings(
+        data_dir=other, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off", hermes_enabled=False))
+    assert plain.delivery_format == "text" and any("PDF를 만들지 못해" in note for note in plain.notes)
+
+
+def test_lock_mismatch_never_publishes_a_pdf(tmp_path, monkeypatch):
+    fake_pdf(monkeypatch)
+    note = note_for(tmp_path)
+    files = note_publish.make_files(note, tmp_path, locked_hash="0" * 64)
+    assert files.pdf_path is None and "판정 잠금 불일치" in files.problems[0]
+
+
+def test_send_time_wait_is_bounded_and_same_day_only():
+    waits = []
+    original, runner._sleep = runner._sleep, waits.append
+    try:
+        spec = fake_spec()
+        assert runner._wait_for_send_time(spec, "20:30", TRADE_DATE, datetime(2026, 12, 8, 19, 30, tzinfo=KST)) == 3600
+        assert runner._wait_for_send_time(spec, "20:30", TRADE_DATE, datetime(2026, 12, 8, 20, 45, tzinfo=KST)) == 0
+        assert runner._wait_for_send_time(spec, "20:30", TRADE_DATE, datetime(2026, 12, 9, 8, 0, tzinfo=KST)) == 0
+        assert runner._wait_for_send_time(spec, "", TRADE_DATE, datetime(2026, 12, 8, 19, 0, tzinfo=KST)) == 0
+    finally:
+        runner._sleep = original
+    assert waits == [3600]
+
+
+class FakeNotion:
+    def __init__(self, fail_upload=False):
+        self.calls, self.fail_upload = [], fail_upload
+
+    def post(self, url, headers=None, json=None, files=None, timeout=None):
+        self.calls.append({"url": url, "json": json, "files": bool(files), "headers": headers})
+        if url.endswith("/file_uploads"):
+            return FakeResponse(payload={"id": "up1", "status": "pending"}, status_code=500 if self.fail_upload else 200)
+        if url.endswith("/send"):
+            return FakeResponse(payload={"id": "up1", "status": "uploaded"})
+        return FakeResponse(payload={"id": "page1"})
+
+
+def test_notion_page_gets_pdf_and_text_and_is_created_once(tmp_path, monkeypatch):
+    fake_pdf(monkeypatch)
+    note = note_for(tmp_path)
+    files = note_publish.make_files(note, tmp_path, note["lock"]["hash"])
+    state = {}
+    entry = note_publish.record(state, note, files, tmp_path, datetime(2026, 12, 8, 20, 0, tzinfo=KST))
+    http = FakeNotion()
+    archive = NotionArchive("secret", "parent", http=http)
+    assert note_publish.save_to_notion(entry, note, archive, tmp_path) == "page1"
+    page_call = http.calls[-1]
+    assert page_call["json"]["parent"] == {"page_id": "parent"} and page_call["headers"]["Notion-Version"]
+    kinds = [block["type"] for block in page_call["json"]["children"]]
+    assert kinds[0] == "pdf" and "heading_2" in kinds and "bulleted_list_item" in kinds
+    assert note_publish.save_to_notion(entry, note, archive, tmp_path) is None and len(http.calls) == 3  # not twice
+
+    # A failed save is retried at a later run, a limited number of times.
+    failing_state = {}
+    entry2 = note_publish.record(failing_state, note, files, tmp_path, datetime(2026, 12, 8, 20, 0, tzinfo=KST))
+    broken = NotionArchive("secret", "parent", http=FakeNotion(fail_upload=True))
+    assert note_publish.save_to_notion(entry2, note, broken, tmp_path) is None and entry2["notion_tries"] == 1
+    assert note_publish.retry_notion(failing_state, archive, tmp_path) == ["노션에 늦게 저장함: KR-2026-12-08-DAILY-V1"]
+    assert not NotionArchive("", "").configured

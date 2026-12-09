@@ -89,7 +89,7 @@ def _build_kr(settings: Settings) -> MarketSpec:
         timezone="Asia/Seoul",
         currency="KRW",
         calendar="XKRX",
-        report_time="18:00",
+        report_time="20:30",
         session_label="정규장 종가 기준",
         session_note="KRX 애프터마켓(16~20시)은 아직 거래 중이며 이 보고서에 반영되지 않았습니다.",
         securities=[Security(market="KR", code=code, name=name) for code, name in settings.watchlist],

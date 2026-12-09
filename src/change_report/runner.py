@@ -6,6 +6,7 @@ later resend) -> save state."""
 from __future__ import annotations
 
 import logging
+import time as time_module
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,11 @@ from .report import render_header, render_stock
 from .settings import Settings
 from .store import Store
 from .telegram import TelegramSender
+from .stocknote import publish as note_publish
+from .stocknote.lock import lock_hash
+from .stocknote.note import build_note, lock_rows_from, report_id as note_report_id
+from .stocknote.notion import NotionArchive
+from .stocknote.render import render_html
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,8 @@ REPORT_VERSION = 1
 SCHEMA_VERSION = 2
 # Daily prices need a few minutes after the 15:30 close to settle.
 SESSION_SETTLE = time(15, 45)
+MAX_SEND_WAIT_SECONDS = 3 * 3600
+_sleep = time_module.sleep  # replaced in tests
 LATE_NOTICE = "⏰ <b>지연 발송</b>: 앞서 보내지 못해 보관해 둔 보고서입니다."
 # Fixed weights: only Claude's rule-checked verdict counts. Never tuned automatically.
 VERDICT_WEIGHTS = {
@@ -51,6 +59,9 @@ class RunOutcome:
     analyses: List[StockAnalysis] = field(default_factory=list)
     usage: Dict[str, int] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    note: Dict[str, Any] = field(default_factory=dict)
+    note_html: str = ""
+    delivery_format: str = ""  # pdf | text
 
     @property
     def ok(self) -> bool:
@@ -111,6 +122,30 @@ def _extract_filing_cards(spec: MarketSpec, deck: EvidenceDeck, hermes: HermesDe
                 deck.add_cards(hermes.extract_cards(security, parent, original))
 
 
+def _parse_hhmm(text: str) -> Optional[time]:
+    try:
+        hour, minute = (int(part) for part in text.split(":", 1))
+        return time(hour, minute)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _wait_for_send_time(spec: MarketSpec, send_time: str, trade_date, current: Optional[datetime] = None) -> float:
+    """Hold a finished report until the fixed send time (same day only, bounded wait). Returns seconds waited."""
+    target = _parse_hhmm(send_time)
+    if target is None:
+        return 0.0
+    current = (current or datetime.now(spec.tz)).astimezone(spec.tz)
+    if current.date() != trade_date:
+        return 0.0
+    seconds = (datetime.combine(trade_date, target, tzinfo=spec.tz) - current).total_seconds()
+    if 0 < seconds <= MAX_SEND_WAIT_SECONDS:
+        logger.info("Report ready; waiting %.0f s for the send time %s", seconds, send_time)
+        _sleep(seconds)
+        return seconds
+    return 0.0
+
+
 def run(
     market: str = "KR",
     *,
@@ -134,6 +169,9 @@ def run(
     state: Dict[str, Any] = store.load_state()
     sender = sender or TelegramSender(settings.telegram_bot_token, settings.telegram_chat_id)
     ops_notes: List[str] = [] if dry_run else _resend_outbox(store, sender, state, spec)
+    archive = NotionArchive(settings.notion_token, settings.notion_parent_page_id)
+    if not dry_run and settings.stocknote_enabled:
+        ops_notes += note_publish.retry_notion(state, archive, settings.data_dir)
 
     on_time = spec.is_session(today) and now.time() >= SESSION_SETTLE
     if on_time:
@@ -351,10 +389,27 @@ def run(
                     },
                 )
 
+    # Decision lock: the verdicts just logged are fixed by hash before any editing.
+    rid = note_report_id(spec.code, trade_date)
+    locked_at = datetime.now(spec.tz).isoformat(timespec="seconds")
+    locked_hash = lock_hash(rid, lock_rows_from(analyses))
+    if not dry_run:
+        store.append(trade_date.isoformat(), {
+            "type": "decision_lock", "schema": SCHEMA_VERSION, "run_id": run_id, "report_key": report_key,
+            "report_id": rid, "trade_date": trade_date.isoformat(), "hash": locked_hash, "locked_at": locked_at,
+        })
+
     # Broadcast opinions are attached only now, after the verdicts are fixed.
     messages = [render_header(spec, deck, trade_date, now, analyses, ops_notes, common)]
     for analysis in analyses:
         messages += render_stock(spec, deck, analysis, broadcast_reference(analysis.security))
+
+    note: Dict[str, Any] = {}
+    if settings.stocknote_enabled:
+        note = build_note(
+            spec, deck, trade_date, now, analyses, report_key=report_key, locked_at=locked_at,
+            frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common,
+        )
 
     outcome = RunOutcome(
         status="preview",
@@ -363,12 +418,39 @@ def run(
         analyses=analyses,
         usage=ledger.totals(),
         notes=ops_notes,
+        note=note,
     )
     if dry_run:
+        if note:
+            outcome.note_html = render_html(note)
         return outcome
 
-    unsent = sender.send_pending(messages)
+    files: Optional[note_publish.NoteFiles] = None
+    entry: Dict[str, Any] = {}
+    if note:
+        files = note_publish.make_files(note, settings.data_dir, locked_hash)
+        entry = note_publish.record(state, note, files, settings.data_dir, now)
+        ops_notes += files.problems
+
+    if on_time and not force:
+        _wait_for_send_time(spec, settings.send_time, trade_date)
+
+    delivery_format = "text"
+    remaining = messages
+    if files is not None and files.pdf_path is not None and not entry.get("telegram"):
+        # The short summary first, then the PDF. If the PDF fails, the rest goes as text.
+        if not sender.send_pending(messages[:1]):
+            remaining = messages[1:]
+            if sender.send_document(str(files.pdf_path), note_publish.caption(note)):
+                delivery_format, remaining = "pdf", []
+    unsent = sender.send_pending(remaining) if remaining else []
     sent = not unsent
+    if note and sent:
+        entry["telegram"] = datetime.now(spec.tz).isoformat(timespec="seconds")
+    notion_page = None
+    if note and files is not None:
+        notion_page = note_publish.save_to_notion(entry, note, archive, settings.data_dir)
+    outcome.delivery_format = delivery_format
     sent_at = datetime.now(spec.tz).isoformat(timespec="seconds")
     if unsent:
         # Keep what is left and deliver it at the next run instead of analyzing again.
@@ -382,6 +464,9 @@ def run(
             "report_key": report_key,
             "channel": "telegram",
             "ok": sent,
+            "format": delivery_format,
+            "note_id": note.get("report_id", ""),
+            "notion_page": notion_page or "",
             "kept_for_resend": bool(unsent),
             "scheduled": f"{trade_date.isoformat()} {spec.report_time}",
             "sent_at": sent_at if sent else None,

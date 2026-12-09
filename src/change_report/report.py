@@ -120,27 +120,10 @@ def fact_lines(cards: List[EvidenceCard]) -> List[str]:
     return lines
 
 
-def render_header(
-    spec: MarketSpec,
-    deck: EvidenceDeck,
-    trade_date: date,
-    cutoff: datetime,
-    analyses: List[StockAnalysis],
-    ops_notes: Optional[List[str]] = None,
-    common_risk: Optional[Dict[str, Any]] = None,
-) -> str:
+def market_summary_lines(spec: MarketSpec, deck: EvidenceDeck) -> List[str]:
+    """Index, FX and rates lines (numbers from cards), plus any data gaps. Plain text."""
     owner = market_key(spec.code)
     cards = deck.for_owner(owner)
-    weekday = WEEKDAYS_KO[trade_date.weekday()]
-    # A late (catch-up) report shows the date of the real information cutoff too.
-    cutoff_format = "%H:%M" if cutoff.date() == trade_date else "%Y-%m-%d %H:%M"
-    lines = [
-        f"<b>🧙 멀린 · [{spec.code}] 변화 보고서 · {trade_date.isoformat()}({weekday})</b>",
-        f"{_esc(spec.session_label)} · 정보 마감 {cutoff.strftime(cutoff_format)} {cutoff.tzname() or ''}".rstrip(),
-        f"<i>{_esc(spec.session_note)}</i>",
-        "",
-        "<b>시장</b>",
-    ]
     market_lines: List[str] = []
     index_close, index_change = _find(cards, "close"), _find(cards, "change_pct")
     if index_close and index_change:
@@ -159,6 +142,29 @@ def render_header(
         if result is not None and result.status != DataStatus.OK:
             detail = f": {result.detail}" if result.detail else ""
             market_lines.append(f"{TOPIC_LABEL_KO[topic]} {STATUS_LABEL_KO[result.status]}{detail}")
+    return market_lines
+
+
+def render_header(
+    spec: MarketSpec,
+    deck: EvidenceDeck,
+    trade_date: date,
+    cutoff: datetime,
+    analyses: List[StockAnalysis],
+    ops_notes: Optional[List[str]] = None,
+    common_risk: Optional[Dict[str, Any]] = None,
+) -> str:
+    weekday = WEEKDAYS_KO[trade_date.weekday()]
+    # A late (catch-up) report shows the date of the real information cutoff too.
+    cutoff_format = "%H:%M" if cutoff.date() == trade_date else "%Y-%m-%d %H:%M"
+    lines = [
+        f"<b>🧙 멀린 · [{spec.code}] 변화 보고서 · {trade_date.isoformat()}({weekday})</b>",
+        f"{_esc(spec.session_label)} · 정보 마감 {cutoff.strftime(cutoff_format)} {cutoff.tzname() or ''}".rstrip(),
+        f"<i>{_esc(spec.session_note)}</i>",
+        "",
+        "<b>시장</b>",
+    ]
+    market_lines = market_summary_lines(spec, deck)
     lines += _bullets(market_lines)
 
     lines += ["", "<b>오늘의 판정</b>"]

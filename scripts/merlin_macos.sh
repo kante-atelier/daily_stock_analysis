@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Merlin (daily change report) on macOS: install / test / status / uninstall.
 #
-#   bash scripts/merlin_macos.sh install     # set up and schedule 18:00 + 20:30 daily
+#   bash scripts/merlin_macos.sh install     # set up and schedule 19:30 (send at 20:30) + 21:30 catch-up daily
 #   bash scripts/merlin_macos.sh test        # preview now (no Telegram, nothing saved)
 #   bash scripts/merlin_macos.sh send        # run now and send to Telegram
 #   bash scripts/merlin_macos.sh status      # is it scheduled? last log lines
@@ -85,6 +85,8 @@ setup_python() {
   fi
   "$VENV/bin/python" -m pip install --quiet --upgrade pip
   "$VENV/bin/python" -m pip install --quiet -r "$ROOT/requirements-change-report.txt"
+  # Browser for the PDF note. If the download fails, an installed Chrome is used instead.
+  "$VENV/bin/python" -m playwright install chromium >/dev/null 2>&1 || true
 }
 
 write_plist() {
@@ -110,8 +112,8 @@ write_plist() {
   </dict>
   <key>StartCalendarInterval</key>
   <array>
-    <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>0</integer></dict>
-    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>30</integer></dict>
   </array>
   <key>StandardOutPath</key><string>$LOG_DIR/merlin.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/merlin.log</string>
@@ -128,7 +130,7 @@ cmd_install() {
   setup_python
   say "2/4 설정 파일을 확인합니다"
   ensure_env_file
-  say "3/4 매일 18:00, 20:30 실행을 등록합니다 (20:30은 18:00에 못 보냈을 때만 보냅니다)"
+  say "3/4 매일 19:30 실행을 등록합니다 (분석을 마치고 20:30에 한 번 발송, 21:30은 못 보냈을 때만 다시 시도)"
   write_plist "$claude_bin"
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
@@ -151,7 +153,7 @@ cmd_run() {
 
 cmd_status() {
   if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-    say "예약 실행: 등록됨 (매일 18:00, 20:30)"
+    say "예약 실행: 등록됨 (매일 19:30 시작, 20:30 발송, 21:30 재시도)"
   else
     say "예약 실행: 등록 안 됨"
   fi

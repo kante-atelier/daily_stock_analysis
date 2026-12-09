@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any, Callable, List, Optional
 
@@ -12,6 +13,8 @@ import requests
 logger = logging.getLogger(__name__)
 
 API_URL = "https://api.telegram.org/bot{token}/sendMessage"
+DOC_URL = "https://api.telegram.org/bot{token}/sendDocument"
+CAPTION_CHARS = 1000  # Telegram caption limit is 1024
 MAX_CHARS = 4000  # Telegram limit is 4096; keep headroom
 TIMEOUT = 20
 RETRY_WAITS = (2.0, 6.0)  # seconds between the three attempts for one message
@@ -75,6 +78,22 @@ class TelegramSender:
                 return chunks[index:]
         return []
 
+    def send_document(self, path: str, caption: str = "") -> bool:
+        """Send one file (the PDF note) with an HTML caption. Same retry rules as messages."""
+        if not self.configured:
+            logger.warning("Telegram is not configured; document not sent")
+            return False
+        data = {"chat_id": self._chat_id, "caption": caption[:CAPTION_CHARS], "parse_mode": "HTML"}
+
+        def post() -> Any:
+            with open(path, "rb") as handle:
+                return self._post(
+                    DOC_URL.format(token=self._token), data=data,
+                    files={"document": (os.path.basename(path), handle, "application/pdf")}, timeout=TIMEOUT * 3,
+                )
+
+        return self._with_retries(post)
+
     def _send_one(self, text: str) -> bool:
         payload = {
             "chat_id": self._chat_id,
@@ -82,10 +101,15 @@ class TelegramSender:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
+        return self._with_retries(
+            lambda: self._post(API_URL.format(token=self._token), json=payload, timeout=TIMEOUT)
+        )
+
+    def _with_retries(self, post: Callable[[], Any]) -> bool:
         for attempt in range(len(RETRY_WAITS) + 1):
             wait = RETRY_WAITS[attempt] if attempt < len(RETRY_WAITS) else None
             try:
-                response = self._post(API_URL.format(token=self._token), json=payload, timeout=TIMEOUT)
+                response = post()
                 if response.status_code == 200 and response.json().get("ok"):
                     return True
                 # Never log the URL: it contains the bot token.

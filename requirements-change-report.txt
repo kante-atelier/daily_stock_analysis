@@ -7,3 +7,4 @@ finance-datareader>=0.9.90
 yfinance>=0.2.0
 anthropic>=1.0.0
 python-dotenv>=1.0.0
+playwright>=1.40.0  # 주식노트 PDF (optional at runtime: without it the text report is sent)

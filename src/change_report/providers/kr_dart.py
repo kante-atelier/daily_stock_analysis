@@ -29,6 +29,7 @@ VIEWER_URL = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}"
 LOOKBACK_DAYS = 30
 TIMEOUT = 20
 _NO_DATA = "013"
+RELATED_NOTE = "관련회사"
 _AUTH_ERRORS = {"010", "011", "012", "901"}
 _CORRECTION_RE = re.compile(r"^\s*\[(?:기재정정|첨부정정|첨부추가|변경등록|발행조건확정|정정[^\]]*)\]\s*")
 _BRACKET_RE = re.compile(r"^\s*\[[^\]]*\]\s*")
@@ -119,9 +120,15 @@ class DartProvider(Provider):
         redistribute=ALLOWED, basis="금융감독원 전자공시 공개 API. 공시 제목·접수번호·링크를 쓰고, 본문은 원문 대조에만 사용"
     )
 
-    def __init__(self, api_key: str, http_get: Optional[HttpGet] = None):
+    def __init__(
+        self, api_key: str, http_get: Optional[HttpGet] = None, related: Optional[Dict[str, List[List[str]]]] = None
+    ):
         self._key = api_key
         self._get = http_get or requests.get
+        # stock code -> related companies, each a list of name spellings tried against DART corp_name
+        # (for example ["GS칼텍스", "지에스칼텍스"]). Their filings are shown under the stock.
+        self._related = related or {}
+        self._corp_root: Optional[ET.Element] = None
 
     def supports(self, topic: Topic) -> bool:
         return topic == Topic.DISCLOSURE
@@ -216,14 +223,38 @@ class DartProvider(Provider):
         return cards
 
     # -- corp code -----------------------------------------------------------
+    def _corp_index(self) -> ET.Element:
+        """corpCode.xml, downloaded at most once per run."""
+        if self._corp_root is None:
+            response = self._get(f"{API_BASE}/corpCode.xml", params={"crtfc_key": self._key}, timeout=60)
+            response.raise_for_status()
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                self._corp_root = ET.fromstring(archive.read(archive.namelist()[0]))
+        return self._corp_root
+
+    def _related_code(self, spellings: List[str], ctx: RunContext) -> str:
+        """corp_code of a related company by name; listed companies win over same-name unlisted ones."""
+        key = "|".join(spellings)
+        cache: Dict[str, str] = ctx.state.setdefault("dart_related_codes", {})
+        if key in cache:
+            return cache[key]
+        wanted = {name.replace(" ", "") for name in spellings}
+        best = ("", "")  # (rank, corp_code)
+        for node in self._corp_index().iter("list"):
+            if (node.findtext("corp_name") or "").replace(" ", "").strip() not in wanted:
+                continue
+            rank = ("1" if (node.findtext("stock_code") or "").strip() else "0") + (node.findtext("modify_date") or "")
+            if rank > best[0]:
+                best = (rank, (node.findtext("corp_code") or "").strip())
+        if best[1]:
+            cache[key] = best[1]  # misses are retried next run (names may be fixed in the profile)
+        return best[1]
+
     def _corp_code(self, stock_code: str, ctx: RunContext) -> str:
         cache: Dict[str, str] = ctx.state.setdefault("dart_corp_codes", {})
         if stock_code in cache:
             return cache[stock_code]
-        response = self._get(f"{API_BASE}/corpCode.xml", params={"crtfc_key": self._key}, timeout=60)
-        response.raise_for_status()
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            root = ET.fromstring(archive.read(archive.namelist()[0]))
+        root = self._corp_index()
         wanted = set(ctx.state.get("watch_codes") or [stock_code]) | {stock_code}
         for node in root.iter("list"):
             code = (node.findtext("stock_code") or "").strip()
@@ -248,6 +279,25 @@ class DartProvider(Provider):
         if not corp_code:
             return self._result(topic, DataStatus.FETCH_FAILED, detail="회사코드 없음")
 
+        status, rows = self._list(corp_code, ctx)
+        if status is None:
+            return self._result(topic, DataStatus.FETCH_FAILED, detail="공시 목록 조회 실패")
+        if status in _AUTH_ERRORS:
+            return self._result(topic, DataStatus.NO_PERMISSION, detail=f"DART 상태 {status}")
+        if status not in ("000", _NO_DATA):
+            return self._result(topic, DataStatus.FETCH_FAILED, detail=f"DART 상태 {status}")
+
+        cards = self._cards(rows, security, ctx)
+        related_cards, misses = self._related_cards(security, ctx)
+        new_cards = [card for card in cards + related_cards if card.is_new]
+        detail = f"관련회사 이름 확인 필요: {', '.join(misses)}" if misses else ""
+        if not new_cards:
+            empty = "새 공시 없음" if rows else f"최근 {LOOKBACK_DAYS}일 공시 없음"
+            return self._result(topic, DataStatus.NO_EVENT, detail="; ".join(filter(None, [empty, detail])))
+        return self._result(topic, DataStatus.OK, new_cards, detail=detail)
+
+    def _list(self, corp_code: str, ctx: RunContext) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+        """(DART status, filings) for one company. status None = request failed."""
         params = {
             "crtfc_key": self._key,
             "corp_code": corp_code,
@@ -261,24 +311,42 @@ class DartProvider(Provider):
             response.raise_for_status()
             payload = response.json()
         except Exception as exc:
-            logger.warning("DART list failed for %s: %s", security.code, type(exc).__name__)
-            return self._result(topic, DataStatus.FETCH_FAILED, detail=type(exc).__name__)
-
+            logger.warning("DART list failed for %s: %s", corp_code, type(exc).__name__)
+            return None, []
         status = str(payload.get("status", ""))
-        if status == _NO_DATA:
-            return self._result(topic, DataStatus.NO_EVENT, detail=f"최근 {LOOKBACK_DAYS}일 공시 없음")
-        if status in _AUTH_ERRORS:
-            return self._result(topic, DataStatus.NO_PERMISSION, detail=f"DART 상태 {status}")
-        if status != "000":
-            return self._result(topic, DataStatus.FETCH_FAILED, detail=f"DART 상태 {status}")
+        return status, (payload.get("list") or []) if status == "000" else []
 
-        cards = self._cards(payload.get("list") or [], security, ctx)
-        new_cards = [card for card in cards if card.is_new]
-        if not new_cards:
-            return self._result(topic, DataStatus.NO_EVENT, detail="새 공시 없음")
-        return self._result(topic, DataStatus.OK, new_cards)
+    def _related_cards(self, security: Security, ctx: RunContext) -> Tuple[List[EvidenceCard], List[str]]:
+        """Filings of related companies (subsidiaries, affiliates), shown under the stock.
 
-    def _cards(self, rows: List[Dict[str, Any]], security: Security, ctx: RunContext) -> List[EvidenceCard]:
+        They count as news for the stock but never as an "important" event on their own.
+        """
+        cards: List[EvidenceCard] = []
+        misses: List[str] = []
+        for spellings in self._related.get(security.code, []):
+            if not spellings:
+                continue
+            try:
+                code = self._related_code(spellings, ctx)
+            except Exception as exc:
+                logger.warning("DART related corp lookup failed: %s", type(exc).__name__)
+                misses.append(spellings[0])
+                continue
+            if not code:
+                misses.append(spellings[0])
+                continue
+            status, rows = self._list(code, ctx)
+            if status is None or status not in ("000", _NO_DATA):
+                misses.append(spellings[0])
+                continue
+            for card in self._cards(rows, security, ctx, related=spellings[0]):
+                card.important = False
+                cards.append(card)
+        return cards, misses
+
+    def _cards(
+        self, rows: List[Dict[str, Any]], security: Security, ctx: RunContext, related: str = ""
+    ) -> List[EvidenceCard]:
         # rcept_no -> trade date it was first reported on. A filing stays "new"
         # for the whole trade date it first appeared, so a same-day re-run
         # produces the same report.
@@ -299,7 +367,7 @@ class DartProvider(Provider):
             by_base[base] = rcept_no
             category, important, stage = classify(base)
             day = f"{rcept_dt[:4]}-{rcept_dt[4:6]}-{rcept_dt[6:]}"
-            label = f"{security.name} 공시({category})"
+            label = f"{related}(관련회사) 공시({category})" if related else f"{security.name} 공시({category})"
             if is_correction:
                 label += " 정정"
             cards.append(
@@ -323,7 +391,7 @@ class DartProvider(Provider):
                     stage=stage,
                     important=important,
                     is_new=seen.get(rcept_no, today) == today and rcept_dt >= floor,
-                    note=f"제출인 {row.get('flr_nm', '')}".strip(),
+                    note=(f"{RELATED_NOTE} {related} · " if related else "") + f"제출인 {row.get('flr_nm', '')}".strip(),
                 )
             )
         for card in cards:

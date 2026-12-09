@@ -45,6 +45,7 @@ class Topic(str, Enum):
     CREDIT = "credit"
     CONSENSUS = "consensus"
     RIGHTS_SCHEDULE = "rights_schedule"
+    SECTOR = "sector"  # per-stock special tracking (industry indicators), see tracking_profile.json
 
 
 TOPIC_LABEL_KO = {
@@ -58,6 +59,7 @@ TOPIC_LABEL_KO = {
     Topic.CREDIT: "신용·대차",
     Topic.CONSENSUS: "시장 컨센서스",
     Topic.RIGHTS_SCHEDULE: "배당·권리 일정",
+    Topic.SECTOR: "업황 지표",
 }
 
 MARKET_WIDE = "MARKET"

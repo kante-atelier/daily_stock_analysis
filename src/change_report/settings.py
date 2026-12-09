@@ -110,6 +110,7 @@ class Settings:
     hermes_timeout: int = 120
     data_dir: Path = Path("data/change_report")
     dart_api_key: str = ""
+    eia_api_key: str = ""
     ecos_api_key: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -165,6 +166,7 @@ class Settings:
             hermes_timeout=max(10, _env_int("HERMES_TIMEOUT", 120)),
             data_dir=Path(_env("CHANGE_REPORT_DATA_DIR", "data/change_report")),
             dart_api_key=_env("DART_API_KEY"),
+            eia_api_key=_env("EIA_API_KEY"),
             ecos_api_key=_env("ECOS_API_KEY"),
             telegram_bot_token=_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=_env("TELEGRAM_CHAT_ID"),

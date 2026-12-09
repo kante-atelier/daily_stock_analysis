@@ -205,8 +205,11 @@ class NewsDesk:
         ledger: Any = None,
         http_get: Optional[Callable[..., Any]] = None,
         max_articles: int = 12,
+        keywords: Optional[Dict[str, List[str]]] = None,
     ):
         self.outlets = news_outlets(registry)
+        # stock name -> tracking words (tracking_profile.json), e.g. S-Oil -> 정제마진, 두바이유
+        self.keywords = {name: [word for word in words if word] for name, words in (keywords or {}).items()}
         self.llm = llm
         self.model = model
         self.ledger = ledger
@@ -231,9 +234,17 @@ class NewsDesk:
             response.encoding = getattr(response, "apparent_encoding", None) or "utf-8"
         return response.text
 
+    def _words(self, names: List[str]) -> List[str]:
+        return list(names) + [word for name in names for word in self.keywords.get(name, [])]
+
+    def tracked_stocks(self, text: str, names: List[str]) -> List[str]:
+        """Stocks whose name or tracking words appear in the text."""
+        return [name for name in names if any(word in text for word in [name] + self.keywords.get(name, []))]
+
     def headlines(self, since: datetime, until: datetime, names: List[str]) -> List[NewsItem]:
         """New, relevant items from every allowed outlet, newest first, without duplicates."""
         seen, found = set(), []
+        words = self._words(names)
         for outlet in self.outlets:
             for feed_url in outlet["rss"]:
                 text = self._fetch(feed_url)
@@ -245,16 +256,17 @@ class NewsDesk:
                         continue
                     if not entry["link"] or entry["link"] in seen:
                         continue
-                    if not is_relevant(entry["title"], entry["description"], names):
+                    if not is_relevant(entry["title"], entry["description"], words):
                         continue
                     seen.add(entry["link"])
                     item = NewsItem(outlet=outlet["name"], title=entry["title"], url=entry["link"],
                                     published=published.isoformat(timespec="minutes"),
-                                    body_allowed=outlet.get("body") == ALLOWED)
+                                    body_allowed=outlet.get("body") == ALLOWED,
+                                    stocks=self.tracked_stocks(f"{entry['title']} {entry['description']}", names))
                     found.append((published, item))
         found.sort(key=lambda pair: pair[0], reverse=True)
         # Stocks the owner holds come first, then the market.
-        found.sort(key=lambda pair: not any(name in pair[1].title for name in names))
+        found.sort(key=lambda pair: not pair[1].stocks)
         return [item for _, item in found[: self.max_articles]]
 
     def summarize(self, item: NewsItem, names: List[str]) -> NewsItem:
@@ -265,7 +277,9 @@ class NewsDesk:
         if len(article) < MIN_PARAGRAPH * 3:
             item.problems.append("본문을 찾지 못해 제목만 실음")
             return item
-        user = f"관심 종목: {', '.join(names)}\n기사 제목: {item.title}\n\n[기사 본문]\n{article}"
+        tracking = "; ".join(f"{name}({', '.join(self.keywords[name])})" for name in names if self.keywords.get(name))
+        user = (f"관심 종목: {', '.join(names)}\n" + (f"종목별 추적 주제: {tracking}\n" if tracking else "")
+                + f"기사 제목: {item.title}\n\n[기사 본문]\n{article}")
         try:
             result = self.llm.complete_json(role="news", model=self.model, system=SUMMARY_SYSTEM, user=user,
                                             schema=SUMMARY_SCHEMA)
@@ -283,7 +297,8 @@ class NewsDesk:
                 continue
             if sentence:
                 item.summary.append(sentence)
-        item.stocks = [name for name in result.data.get("stocks") or [] if name in names]
+        item.stocks = sorted(set(item.stocks) | {name for name in result.data.get("stocks") or [] if name in names},
+                             key=names.index)
         item.body_used = bool(item.summary)
         return item
 

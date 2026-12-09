@@ -57,6 +57,7 @@ ensure_env_file() {
 # 멀린 설정 파일. 등호(=) 뒤에 값을 붙여 넣고 저장하세요. 이 파일은 깃허브에 올라가지 않습니다.
 DART_API_KEY=
 ECOS_API_KEY=
+EIA_API_KEY=
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 

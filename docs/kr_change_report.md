@@ -16,6 +16,7 @@
 | 새 공시·정정공시(증자, 자사주, 잠정실적 등 분류), 원문 대조용 본문 | 금융감독원 OpenDART | `DART_API_KEY` |
 | 거래정지·관리종목·투자경고·투자위험 | KRX KIND 공개 목록 | 없음 |
 | 기준금리·원/달러 환율·국고채 3년 | 한국은행 ECOS | `ECOS_API_KEY` |
+| 유가·정제마진 대용치(GS·S-Oil 특별 추적) | 미국 EIA | `EIA_API_KEY` (선택) |
 | 분석 | Claude (평소 Opus, 큰 일 있는 종목은 Fable) | 없음(Claude Code 로그인) |
 | 원문 근거 확인(조커) | ChatGPT 구독으로 로그인한 Codex CLI | 없음(Codex 로그인) |
 | 공시 본문 값 찾기, 그림자 판정 | 허비서(내 컴퓨터의 보조 AI) | 없음 |
@@ -155,6 +156,7 @@ open -e .env
 | --- | --- |
 | `DART_API_KEY` | https://opendart.fss.or.kr → 인증키 신청/관리 → 인증키 신청 (이메일 인증 후 바로 발급) |
 | `ECOS_API_KEY` | https://ecos.bok.or.kr/api/ → 인증키 신청 (회원가입 필요) |
+| `EIA_API_KEY` (선택) | https://www.eia.gov/opendata/register.php → 이메일만 넣으면 무료 키 발급 |
 | `TELEGRAM_BOT_TOKEN` | 텔레그램에서 `@BotFather`에게 `/newbot` → 받은 토큰 |
 | `TELEGRAM_CHAT_ID` | 만든 봇에게 아무 말이나 보낸 뒤 `@userinfobot`에게 말을 걸어 받은 숫자 ID |
 
@@ -192,6 +194,17 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 - **오늘의 기사**: 판정을 잠근 뒤에 언론사 RSS에서 전 거래일 15:30 이후의 관련 기사(관심 종목 이름이나 시장 낱말이 든 것)를 찾고, 본문을 받아 AI가 세 문장 이하로 요약합니다. 시장 설명에만 쓰고 판정 근거에는 쓰지 않습니다. 요약 문장의 숫자가 기사 본문에 없으면 그 문장을 뺍니다. 받을 언론사는 `source_registry.json`의 `kind: news` 항목이며 `status`(제목·링크)와 `body`(본문 요약)가 `허용`일 때만 받고, robots.txt는 실행 때마다 확인합니다. 일부 언론사 약관은 자동 수집을 금지하지만, 사용자가 개인 비공개·비영리 이용으로 받기로 결정했습니다(2026-12-10). 그래서 주식노트 PDF와 노션 페이지는 남에게 공유하지 않습니다. 네이버 검색 API와 구글 뉴스 RSS는 쓰지 않습니다.
 
 아직 비어 있는 꼭지: 방송 요약·의견 비교, 일정, 성적표.
+
+### 종목별 특별 추적
+
+종목마다 따로 볼 자료를 `src/change_report/tracking_profile.json`에 적어 두고, 주식노트 종목 쪽 아래 「특별 추적」 상자에 보여 줍니다.
+
+- **업황 지표(미국 EIA, 무료 키 `EIA_API_KEY`)**: GS·S-Oil에 브렌트유·WTI 현물과, 코드가 계산한 뉴욕항 3-2-1 정제마진(휘발유 2 + 경유 1 − 원유 3배럴 기준) 대용치를 붙입니다. 아시아(싱가포르) 정제마진은 무료 공식 일별 자료가 없어서 대용치입니다. EIA는 일별 값을 주 1회 공개하므로 날짜가 며칠 늦을 수 있고, 각 값에 기준일이 붙습니다. 이 값은 배경 자료라 "새 변화"로 세지 않습니다.
+- **관련회사 공시(OpenDART)**: GS는 GS리테일·GS칼텍스·GS에너지·GS EPS·GS E&R, 한화에어로스페이스는 한화시스템·한화오션 공시를 같은 종목 아래 보여 줍니다. 관련회사 공시는 "변화"로는 세지만 혼자서 "큰일"로 올리지는 않습니다. DART 회사 이름 표기가 맞지 않으면 자료 상태에 "관련회사 이름 확인 필요"가 뜹니다.
+- **기사 연결 낱말**: 종목별 낱말(예: SK하이닉스는 HBM·D램, S-Oil은 정제마진·두바이유)이 든 기사도 그 종목 기사로 잡습니다.
+- **미추적 항목**: 무료로 자동 수집할 수 없는 것(메모리 가격은 TrendForce 유료, 방산 수출 계약은 회사 공시로만 확인 등)은 이유와 함께 상자에 적어 둡니다.
+
+자료원마다 허용 기록 9칸(`fetch_allowed`, `llm_processing_allowed`, `external_transfer_allowed`, `storage_allowed`, `derivative_storage_allowed`, `private_distribution_allowed`, `retention_days`, `terms_url`, `verified_at`)을 `source_registry.json`에 적어 둡니다. 이 칸은 기록용이고, 코드가 실제로 막는 것은 `status`와 `body`입니다.
 
 ## 바꿀 수 있는 설정
 

@@ -32,6 +32,7 @@ from .stocknote import publish as note_publish
 from .stocknote.lock import lock_hash
 from .stocknote.note import build_note, lock_rows_from, report_id as note_report_id
 from .stocknote.news import NewsDesk
+from .tracking import load_profiles
 from .stocknote.notion import NotionArchive
 from .stocknote.sources import load_registry
 from .stocknote.render import render_html
@@ -412,7 +413,7 @@ def run(
         news: Dict[str, Any] = {}
         if settings.news_enabled and settings.news_max_articles:
             desk = NewsDesk(load_registry(), llm, settings.analysis_model, ledger,
-                            max_articles=settings.news_max_articles)
+                            max_articles=settings.news_max_articles, keywords=load_profiles().keywords_for(spec.securities))
             since = datetime.combine(spec.previous_session(trade_date), time(15, 30), tzinfo=spec.tz)
             news = desk.collect(since, now, [security.name for security in spec.securities])
         note = build_note(

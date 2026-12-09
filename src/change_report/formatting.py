@@ -36,6 +36,10 @@ def format_value(card: EvidenceCard) -> str:
         return f"{sign}{mag:,.0f}주"
     if card.unit == "RATIO":
         return f"{mag:.1f}배"
+    if card.unit == "USD_PER_BBL":
+        return f"{sign}{mag:,.2f}달러/배럴"
+    if card.unit == "USD_PER_GAL":
+        return f"{sign}{mag:,.3f}달러/갤런"
     if card.unit == "KRW_PER_USD":
         return f"{sign}{mag:,.1f}원"
     return f"{sign}{mag:,.2f}"

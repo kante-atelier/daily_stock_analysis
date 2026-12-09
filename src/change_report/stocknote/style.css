@@ -37,3 +37,7 @@ ul.cards { font-size: 7.2pt; }
 a { color: #2f5d8a; }
 .news-item { margin: 2mm 0 2.5mm; }
 .news-head a { font-weight: 600; color: #1d1f23; text-decoration: none; }
+.tracking { margin-top: 3mm; padding: 1.8mm 2.2mm; background: #f7f4ec; border-left: 2px solid #8a6d2f; font-size: 8pt; }
+.tracking h3 { margin: 0 0 .8mm; font-size: 8.6pt; color: #8a6d2f; }
+.tracking ul { margin: 0; padding-left: 4mm; }
+.tracking li.untracked { color: #666; }

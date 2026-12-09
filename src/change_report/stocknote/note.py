@@ -17,7 +17,9 @@ from ..formatting import format_value
 from ..markets import STOCK_TOPICS, MarketSpec
 from ..models import STATUS_LABEL_KO, TOPIC_LABEL_KO, EvidenceCard, market_key
 from ..report import DISCLAIMER, WEEKDAYS_KO, fact_lines, joker_line, market_summary_lines, outlook_text, status_tag
+from ..providers.kr_dart import RELATED_NOTE
 from ..source_check import CheckedStatement
+from ..tracking import Profiles, load_profiles
 from . import charts
 from .glossary import Term, find_terms, load_glossary
 from .lock import lock_hash
@@ -75,8 +77,16 @@ def _statements(items: List[CheckedStatement], problems: List[str], where: str,
     return kept
 
 
+def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str) -> Dict[str, Any]:
+    """Special tracking box: industry indicators, related-company filings, and what is not tracked yet."""
+    picked = [card for card in cards
+              if card.topic == "sector" or (card.kind == "event" and card.note.startswith(RELATED_NOTE))]
+    return {"cards": [_card(card, registry) for card in picked],
+            "untracked": [dict(item) for item in profiles.get(code).untracked]}
+
+
 def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, registry, problems, excluded,
-           frames: Dict[str, Any]) -> Dict[str, Any]:
+           frames: Dict[str, Any], profiles: Optional[Profiles] = None) -> Dict[str, Any]:
     security = analysis.security
     where = security.name
     cards = []
@@ -138,6 +148,7 @@ def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, regist
         "data_status": status_bits,
         "cards": [_card(card, registry) for card in cards],
         "chart": chart,
+        "tracking": _tracking(cards, registry, profiles or Profiles(), security.code),
     }
 
 
@@ -194,13 +205,15 @@ def build_note(
     glossary: Optional[List[Term]] = None,
     registry: Optional[Dict[str, Dict[str, Any]]] = None,
     news: Optional[Dict[str, Any]] = None,
+    profiles: Optional[Profiles] = None,
 ) -> Dict[str, Any]:
     frames = frames or {}
+    profiles = profiles if profiles is not None else load_profiles()
     registry = registry if registry is not None else load_registry()
     problems: List[str] = []
     excluded: List[Dict[str, Any]] = []
     rid = report_id(spec.code, trade_date)
-    stocks = [_stock(spec, deck, analysis, registry, problems, excluded, frames) for analysis in analyses]
+    stocks = [_stock(spec, deck, analysis, registry, problems, excluded, frames, profiles) for analysis in analyses]
     market_cards = [card for card in deck.for_owner(market_key(spec.code)) if is_allowed(card.source, registry)]
     note: Dict[str, Any] = {
         "schema": NOTE_SCHEMA,

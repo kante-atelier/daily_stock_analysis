@@ -1,60 +1,148 @@
 {
-  "_comment": "Who may appear in the note. status: 허용 | 금지 | 미확인. 미확인 is treated as 금지 until checked. 'use' says what may be used.",
+  "_comment": "Who may appear in the note. status: 허용 | 금지 | 미확인. 미확인 is treated as 금지 until checked. 'use' says what may be used. The nine permission fields (fetch_allowed … verified_at) are records for the owner: 예 | 아니오 | 미확인. external_transfer_allowed = may be sent to an outside AI API (Claude) for summary or analysis. private_distribution_allowed = may go to the owner's own Telegram and private Notion. retention_days: null = no limit set, 0 = not kept after the run. Code enforces only status and body.",
   "sources": {
     "OpenDART": {
       "status": "허용",
       "use": "공시 목록·본문 수치, 원문 링크",
-      "terms_url": "https://opendart.fss.or.kr/"
+      "terms_url": "https://opendart.fss.or.kr/",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": "2026-12-09"
     },
     "KRX KIND": {
       "status": "허용",
       "use": "거래정지·시장경보 목록, 원문 링크",
-      "terms_url": "https://kind.krx.co.kr/"
+      "terms_url": "https://kind.krx.co.kr/",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": "2026-12-09"
     },
     "한국은행 ECOS": {
       "status": "허용",
       "use": "금리·환율 통계 값",
-      "terms_url": "https://ecos.bok.or.kr/"
+      "terms_url": "https://ecos.bok.or.kr/",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": "2026-12-09"
     },
     "FinanceDataReader": {
       "status": "허용",
-      "use": "개인용 시세 값만(원문 재배포 없음)",
-      "terms_url": "https://github.com/FinanceData/FinanceDataReader"
+      "use": "개인용 시세 값만(원문 재배포 없음). 실제 공급원(네이버·KRX 등) 약관은 개별 미확인",
+      "terms_url": "https://github.com/FinanceData/FinanceDataReader",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": ""
     },
     "yfinance": {
       "status": "허용",
-      "use": "개인용 시세 값만(원문 재배포 없음)",
-      "terms_url": "https://legal.yahoo.com/"
+      "use": "개인용 시세 값만(원문 재배포 없음). 야후 약관상 개인 비상업 이용 전제",
+      "terms_url": "https://legal.yahoo.com/",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": ""
     },
     "YouTube(Gemini 요약)": {
       "status": "허용",
       "use": "방송 요약과 영상 링크·시각만, 판정에는 쓰지 않음",
-      "terms_url": "https://www.youtube.com/t/terms"
+      "terms_url": "https://www.youtube.com/t/terms",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": ""
     },
     "언론사 RSS": {
       "status": "미확인",
       "use": "언론사별 항목(kind=news)으로 따로 관리. status=제목·링크 사용, body=본문을 받아 AI 요약. 확인 전에는 받지 않음",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "미확인",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "verified_at": ""
     },
     "빅카인즈": {
       "status": "금지",
       "use": "API 유료화(뉴스토어 견적 판매). 도입하지 않음",
-      "terms_url": "https://www.bigkinds.or.kr/"
+      "terms_url": "https://www.bigkinds.or.kr/",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "verified_at": "2026-12-09"
     },
     "네이버 검색 API": {
       "status": "금지",
       "use": "약관상 결과 저장·가공 금지",
-      "terms_url": "https://developers.naver.com/"
+      "terms_url": "https://developers.naver.com/",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "verified_at": "2026-12-09"
     },
     "구글 뉴스 RSS": {
       "status": "금지",
       "use": "약관상 자동 수집·복제 금지",
-      "terms_url": "https://policies.google.com/terms"
+      "terms_url": "https://policies.google.com/terms",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "verified_at": "2026-12-09"
     },
     "한국일보": {
       "status": "금지",
       "use": "AI 이용·대량 수집 금지 고지",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "verified_at": "2026-12-09"
     },
     "한국경제": {
       "kind": "news",
@@ -64,8 +152,16 @@
         "https://www.hankyung.com/feed/finance",
         "https://www.hankyung.com/feed/economy"
       ],
-      "use": "공식 RSS(제목·링크만 제공) + 기사 본문 AI 요약. 이용약관 제19조는 사전 서면 허가 없는 자동 수집·AI 이용을 금지함(2026-12-10 확인). 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
-      "terms_url": "https://www.hankyung.com/help/policy?category=%EC%9D%B4%EC%9A%A9%EC%95%BD%EA%B4%80"
+      "use": "공식 RSS(제목·링크만 제공) + 기사 본문 AI 요약. 이용약관 제19조는 사전 서면 허가 없는 자동 수집·AI 이용을 금지함(2026-12-10 확인). 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지. 본문은 요약 뒤 저장하지 않음(retention_days 0), 요약만 비공개 노트에 남김. 약관상 허용 여부와 별개로 사용자 결정에 따른 기록",
+      "terms_url": "https://www.hankyung.com/help/policy?category=%EC%9D%B4%EC%9A%A9%EC%95%BD%EA%B4%80",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": 0,
+      "verified_at": "2026-12-10"
     },
     "매일경제": {
       "kind": "news",
@@ -74,8 +170,16 @@
       "rss": [
         "https://www.mk.co.kr/rss/40300001/"
       ],
-      "use": "전체뉴스 RSS(주소는 RSS 모음 사이트 기준, 실제 응답 미확인). 약관 미확인. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
-      "terms_url": ""
+      "use": "전체뉴스 RSS(주소는 RSS 모음 사이트 기준, 실제 응답 미확인). 약관 미확인. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지. 본문은 요약 뒤 저장하지 않음(retention_days 0), 요약만 비공개 노트에 남김. 약관상 허용 여부와 별개로 사용자 결정에 따른 기록",
+      "terms_url": "",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": 0,
+      "verified_at": ""
     },
     "연합뉴스": {
       "kind": "news",
@@ -84,8 +188,16 @@
       "rss": [
         "https://www.yna.co.kr/rss/economy.xml"
       ],
-      "use": "경제 RSS(주소 미확인). 이전 조사에서 RSS에 AI 이용 금지 표시가 있다고 확인됨. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지",
-      "terms_url": ""
+      "use": "경제 RSS(주소 미확인). 이전 조사에서 RSS에 AI 이용 금지 표시가 있다고 확인됨. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지. 본문은 요약 뒤 저장하지 않음(retention_days 0), 요약만 비공개 노트에 남김. 약관상 허용 여부와 별개로 사용자 결정에 따른 기록",
+      "terms_url": "",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": 0,
+      "verified_at": ""
     },
     "이데일리": {
       "kind": "news",
@@ -93,7 +205,15 @@
       "body": "미확인",
       "rss": [],
       "use": "약관·robots·RSS 확인 전. 받지 않음",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "미확인",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "verified_at": ""
     },
     "머니투데이": {
       "kind": "news",
@@ -101,7 +221,15 @@
       "body": "미확인",
       "rss": [],
       "use": "약관·robots·RSS 확인 전. 받지 않음",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "미확인",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "verified_at": ""
     },
     "서울경제": {
       "kind": "news",
@@ -109,7 +237,15 @@
       "body": "미확인",
       "rss": [],
       "use": "약관·robots·RSS 확인 전. 받지 않음",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "미확인",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "verified_at": ""
     },
     "전자신문": {
       "kind": "news",
@@ -117,7 +253,132 @@
       "body": "미확인",
       "rss": [],
       "use": "약관·robots·RSS 확인 전. 받지 않음",
-      "terms_url": ""
+      "terms_url": "",
+      "fetch_allowed": "미확인",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "verified_at": ""
+    },
+    "미국 EIA": {
+      "status": "허용",
+      "use": "유가(브렌트·WTI)·뉴욕항 휘발유·경유 일별 현물값과 코드가 계산한 3-2-1 정제마진 대용치. 일별 값이 주 1회 공개됨. 무료 키(EIA_API_KEY)",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://www.eia.gov/about/copyrights_reuse.php",
+      "verified_at": "2026-12-09"
+    },
+    "관세청 수출입실적": {
+      "status": "허용",
+      "use": "신성질별 월간 수출입(반도체·원유 수입 단가 후보). 공공데이터포털 무료 키 필요. 주소 apis.data.go.kr/1220000/nnewtempertrade. 품목 코드 확인 뒤 다음 작업에서 연결(아직 받지 않음)",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://www.data.go.kr/",
+      "verified_at": ""
+    },
+    "KOSIS": {
+      "status": "허용",
+      "use": "통계청 월간 통계(산업생산 등). 무료 키. 아직 받지 않음",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://kosis.kr/openapi/",
+      "verified_at": ""
+    },
+    "KRX OPEN API": {
+      "status": "허용",
+      "use": "일별 시세·지수. 무료지만 다음 영업일 13시 이후 공개라 당일 보고서에는 못 씀. 나중에 사후 채점 대조용 후보(공공누리 4유형)",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://openapi.krx.co.kr/",
+      "verified_at": "2026-12-09"
+    },
+    "금융위원회 시세 API": {
+      "status": "허용",
+      "use": "공공데이터포털 주식·지수·일반상품 시세. 무료지만 다음 영업일 13시 이후 공개. 사후 채점 대조용 후보",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://www.data.go.kr/data/15094808/openapi.do",
+      "verified_at": "2026-12-09"
+    },
+    "방위사업청 API": {
+      "status": "허용",
+      "use": "국내 조달 계약·입찰 공고(D2B). 수출 계약은 없음. 한화에어로 국내 수주 확인용 후보, 아직 받지 않음",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "terms_url": "https://www.data.go.kr/",
+      "verified_at": ""
+    },
+    "정책브리핑 RSS": {
+      "status": "금지",
+      "use": "2026-07-01 RSS 서비스 종료. 대체 수단 없음",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "terms_url": "https://www.korea.kr/",
+      "verified_at": "2026-12-09"
+    },
+    "TrendForce": {
+      "status": "금지",
+      "use": "D램·낸드 현물·고정가(DRAMeXchange)는 유료 회원 자료. 무료 API 없음",
+      "fetch_allowed": "아니오",
+      "llm_processing_allowed": "아니오",
+      "external_transfer_allowed": "아니오",
+      "storage_allowed": "아니오",
+      "derivative_storage_allowed": "아니오",
+      "private_distribution_allowed": "아니오",
+      "retention_days": 0,
+      "terms_url": "https://www.dramexchange.com/",
+      "verified_at": "2026-12-09"
+    },
+    "오피넷": {
+      "status": "미확인",
+      "use": "한국석유공사 무료 API는 국내 주유소 가격 중심이라 S-Oil 원유 도입 단가에는 맞지 않음. 쓰지 않음",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "미확인",
+      "external_transfer_allowed": "미확인",
+      "storage_allowed": "미확인",
+      "derivative_storage_allowed": "미확인",
+      "private_distribution_allowed": "미확인",
+      "retention_days": null,
+      "terms_url": "https://www.opinet.co.kr/",
+      "verified_at": "2026-12-09"
     }
   }
 }

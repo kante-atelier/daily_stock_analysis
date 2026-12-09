@@ -99,6 +99,17 @@ def _news_page(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> 
     )
 
 
+def _tracking_box(tracking: Dict[str, Any]) -> str:
+    cards, untracked = tracking.get("cards") or [], tracking.get("untracked") or []
+    if not cards and not untracked:
+        return ""
+    rows = [f'<li>{_e(card["label"])}: <b>{_e(card["value"])}</b> <span class="small">({_e(card["as_of"])} · '
+            f'{_e(card["source"])} {_e(card["id"])})</span></li>' for card in cards]
+    rows += [f'<li class="untracked">미추적: {_e(item.get("item", ""))} <span class="small">({_e(item.get("reason", ""))})</span></li>'
+             for item in untracked]
+    return '<div class="tracking"><h3>특별 추적</h3><ul>' + "".join(rows) + "</ul></div>"
+
+
 def _stock_page(stock: Dict[str, Any], terms: _Terms, all_terms: List[Term], long_terms: List[Term]) -> str:
     head = [f'<h2>{_e(stock["name"])} <span class="code">{_e(stock["code"])}</span></h2>']
     verdict = f'판정 <b class="verdict v-{_e(stock["verdict"])}">{_e(stock["verdict"])}</b>'
@@ -129,6 +140,7 @@ def _stock_page(stock: Dict[str, Any], terms: _Terms, all_terms: List[Term], lon
         body.append(f"<h3>토론 ({_e(debate.get('reason', ''))})</h3>")
         body.append(_list([{"text": f"상승 측: {item['text']}"} for item in debate.get("bull", [])]
                           + [{"text": f"하락 측: {item['text']}"} for item in debate.get("bear", [])]))
+    body.append(_tracking_box(stock.get("tracking") or {}))
     status = " · ".join(f"{item['topic']} {item['status']}" for item in stock["data_status"])
     body.append(f'<p class="small">자료 상태: {_e(status)}</p>')
     texts = [item["text"] for key in ("changes", "hypotheses", "risks", "counterpoints", "invalidation")

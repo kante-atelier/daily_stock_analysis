@@ -27,6 +27,7 @@ STOCK_TOPICS: Tuple[Topic, ...] = (
     Topic.CREDIT,
     Topic.CONSENSUS,
     Topic.RIGHTS_SCHEDULE,
+    Topic.SECTOR,
 )
 MARKET_TOPICS: Tuple[Topic, ...] = (Topic.INDEX, Topic.MACRO)
 
@@ -82,6 +83,8 @@ def _build_kr(settings: Settings) -> MarketSpec:
     from .providers.kr_ecos import EcosProvider
     from .providers.kr_kind import KindProvider
     from .providers.kr_price import FdrPriceProvider, YfinancePriceProvider
+    from .providers.sector import SectorProvider
+    from .tracking import load_profiles
 
     return MarketSpec(
         code="KR",
@@ -96,9 +99,10 @@ def _build_kr(settings: Settings) -> MarketSpec:
         providers=[
             FdrPriceProvider(),
             YfinancePriceProvider(),
-            DartProvider(settings.dart_api_key),
+            DartProvider(settings.dart_api_key, related=load_profiles().related_companies()),
             KindProvider(),
             EcosProvider(settings.ecos_api_key),
+            SectorProvider(load_profiles(), settings.eia_api_key),
         ],
         planned_notes={
             Topic.INVESTOR_FLOW.value: "2단계(KIS 계좌 필요)",

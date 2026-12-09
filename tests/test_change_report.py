@@ -1686,7 +1686,7 @@ def test_news_reaches_the_note_only_after_the_lock_and_never_the_verdict(tmp_pat
     seen = {}
 
     class FakeDesk:
-        def __init__(self, registry, llm, model, ledger, max_articles=12):
+        def __init__(self, registry, llm, model, ledger, max_articles=12, keywords=None):
             pass
 
         def collect(self, since, until, names):
@@ -1708,3 +1708,130 @@ def test_news_reaches_the_note_only_after_the_lock_and_never_the_verdict(tmp_pat
     assert all("반도체 수출" not in call["user"] for call in llm.calls)
     page = render_html(outcome.note, css="")
     assert "오늘의 기사" in page and "판정에는 쓰지 않았습니다" in page and "https://news.test/a/1" in page
+
+
+# -- per-stock special tracking -------------------------------------------------
+import io as _io  # noqa: E402
+import zipfile as _zipfile  # noqa: E402
+
+from src.change_report.providers.sector import CRACK, SectorProvider  # noqa: E402
+from src.change_report.tracking import Profiles, StockProfile, load_profiles  # noqa: E402
+
+GS = Security(market="KR", code="078930", name="GS")
+EIA_ROWS = {
+    "RBRTE": [("2026-12-04", 70.0), ("2026-12-03", 72.0)],
+    "RWTC": [("2026-12-04", 66.0), ("2026-12-03", 67.0)],
+    "EER_EPMRU_PF4_Y35NY_DPG": [("2026-12-04", 2.0), ("2026-12-03", 2.1)],
+    "EER_EPD2DXL0_PF4_Y35NY_DPG": [("2026-12-04", 2.5), ("2026-12-03", 2.4)],
+}
+
+
+class FakeEia:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, params=None, timeout=None):
+        series = params["facets[series][]"]
+        self.calls.append(series)
+        rows = [{"period": day, "value": str(value)} for day, value in EIA_ROWS.get(series, [])]
+        return FakeResponse(payload={"response": {"data": rows}})
+
+
+def test_tracking_profile_covers_the_watchlist():
+    profiles = load_profiles()
+    for code, _name in parse_watchlist(markets_default_watchlist()):
+        assert profiles.get(code).keywords, code
+    assert ["GS칼텍스", "지에스칼텍스"] in profiles.related_companies()["078930"]
+    assert profiles.get("010950").eia and not profiles.get("005930").eia
+    assert all(item["reason"] for profile in profiles.stocks.values() for item in profile.untracked)
+
+
+def markets_default_watchlist():
+    from src.change_report import settings as settings_module
+
+    return settings_module.DEFAULT_KR_WATCHLIST
+
+
+def test_sector_provider_builds_oil_cards_and_crack_proxy():
+    profiles = Profiles({"078930": StockProfile(code="078930", name="GS", eia=["RBRTE", CRACK]),
+                         "005930": StockProfile(code="005930", untracked=[{"item": "메모리 가격", "reason": "유료"}])})
+    web = FakeEia()
+    provider = SectorProvider(profiles, "key", http_get=web)
+    result = provider.fetch(Topic.SECTOR, GS, make_ctx())
+    assert result.status == DataStatus.OK
+    cards = {card.metric: card for card in result.cards}
+    assert cards["sector:RBRTE"].value == 70.0 and cards["sector:RBRTE"].as_of == "2026-12-04"
+    assert round(cards["sector:RBRTE_change"].value, 2) == round((70 / 72 - 1) * 100, 2)
+    crack = (2 * 2.0 * 42 + 2.5 * 42) / 3 - 70.0
+    assert round(cards[f"sector:{CRACK}"].value, 4) == round(crack, 4)
+    assert all(not card.is_new for card in result.cards)  # background, never a new event
+    # Each series is fetched once per run even when two stocks use it.
+    provider.fetch(Topic.SECTOR, GS, make_ctx())
+    assert web.calls.count("RBRTE") == 1
+    samsung = provider.fetch(Topic.SECTOR, SAMSUNG, make_ctx())
+    assert samsung.status == DataStatus.UNSUPPORTED and "메모리 가격" in samsung.detail
+    assert SectorProvider(profiles, "").fetch(Topic.SECTOR, GS, make_ctx()).status == DataStatus.NO_PERMISSION
+
+
+def corp_zip(entries):
+    rows = "".join(
+        f"<list><corp_code>{code}</corp_code><corp_name>{name}</corp_name><stock_code>{stock}</stock_code>"
+        f"<modify_date>20260101</modify_date></list>" for code, name, stock in entries
+    )
+    buffer = _io.BytesIO()
+    with _zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("CORPCODE.xml", f"<result>{rows}</result>")
+    return buffer.getvalue()
+
+
+def test_dart_shows_related_company_filings_under_the_stock():
+    lists = {
+        "00000001": {"status": "013"},
+        "00000002": {"status": "000", "list": [
+            {"rcept_no": "20261208000009", "report_nm": "단일판매ㆍ공급계약체결", "rcept_dt": "20261208", "flr_nm": "지에스칼텍스"},
+        ]},
+    }
+    zipped = corp_zip([("00000001", "GS", "078930"), ("00000002", "지에스칼텍스", "")])
+
+    def get(url, params=None, timeout=None):
+        if url.endswith("corpCode.xml"):
+            return FakeResponse(content=zipped)
+        return FakeResponse(payload=lists[params["corp_code"]])
+
+    provider = DartProvider("key", http_get=get, related={"078930": [["GS칼텍스", "지에스칼텍스"], ["없는회사"]]})
+    result = provider.fetch(Topic.DISCLOSURE, GS, make_ctx({"watch_codes": ["078930"]}))
+    assert result.status == DataStatus.OK and len(result.cards) == 1
+    card = result.cards[0]
+    assert card.label.startswith("GS칼텍스(관련회사)") and card.security == GS.key
+    assert card.category == "공급계약" and not card.important  # never a big event on its own
+    assert "관련회사 이름 확인 필요: 없는회사" in result.detail
+
+
+def test_news_keywords_tie_articles_to_a_stock():
+    rss = RSS.replace("연예 소식", "정제마진 반등")
+    web = FakeWeb({"https://news.test/robots.txt": "", "https://news.test/rss": rss})
+    desk = note_news.NewsDesk(news_registry(body="금지"), None, http_get=web, keywords={"S-Oil": ["정제마진"]})
+    result = desk.collect(datetime(2026, 12, 7, 15, 30, tzinfo=KST), datetime(2026, 12, 8, 19, 40, tzinfo=KST),
+                          ["삼성전자", "S-Oil"])
+    item = next(item for item in result["items"] if item["title"] == "정제마진 반등")
+    assert item["stocks"] == ["S-Oil"]
+    assert load_profiles().keywords_for([GS])["GS"]
+
+
+def test_note_shows_special_tracking_box(tmp_path):
+    note = note_for(tmp_path)
+    tracking = note["stocks"][0]["tracking"]
+    assert tracking["untracked"] and all("reason" in item for item in tracking["untracked"])
+    html_text = render_html(note)
+    assert "특별 추적" in html_text and "미추적" in html_text
+
+
+def test_registry_keeps_permission_records():
+    fields = ("fetch_allowed", "llm_processing_allowed", "external_transfer_allowed", "storage_allowed",
+              "derivative_storage_allowed", "private_distribution_allowed", "retention_days", "terms_url",
+              "verified_at")
+    registry = load_registry()
+    for name, entry in registry.items():
+        assert all(field in entry for field in fields), name
+    assert is_allowed("미국 EIA", registry) and not is_allowed("TrendForce", registry)
+    assert not is_allowed("정책브리핑 RSS", registry)

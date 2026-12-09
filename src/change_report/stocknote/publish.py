@@ -3,7 +3,7 @@
 
 Ledger (in run state, key ``stocknote``)::
 
-    {report_id: {"lock": hash, "pdf": "notes/<title> <date>.pdf" | "", "telegram": sent_at | "",
+    {report_id: {"lock": hash, "pdf": "notes/<title without dot> <date>.pdf" | "", "telegram": sent_at | "",
                  "notion": page_id | "", "notion_tries": n, "created": iso}}
 
 Telegram is tried once per run: if the PDF cannot go, the plain text report
@@ -70,8 +70,12 @@ def _title(note: Dict[str, Any]) -> str:
 
 
 def pdf_name(note: Dict[str, Any]) -> str:
-    """File name the reader sees in Telegram and Notion, e.g. "주식노트 · 여의도 수첩 2026-12-10.pdf"."""
-    return f"{_title(note)} {note['trade_date']}.pdf"
+    """File name the reader sees in Telegram and Notion, e.g. "주식노트 여의도 수첩 2026-12-10.pdf".
+
+    Telegram drops the middle dot from file names (leaving a double space), so names use plain spaces.
+    """
+    name = " ".join(_title(note).replace("·", " ").split())
+    return f"{name} {note['trade_date']}.pdf"
 
 
 def caption(note: Dict[str, Any]) -> str:

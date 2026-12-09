@@ -182,6 +182,8 @@ def card_table(cards: List[EvidenceCard]) -> str:
         flags = []
         if card.kind == "event":
             flags.append("새 공시" if card.is_new else "기존")
+        elif card.topic == "sector":
+            flags.append("업황 배경 지표(판정 근거 아님)" + (", 새 달 자료" if card.is_new else ""))
         elif not card.is_new:
             flags.append("참고용 과거 값")
         if card.revision_of:

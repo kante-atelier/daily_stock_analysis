@@ -1872,6 +1872,155 @@ def test_sector_provider_builds_oil_cards_and_crack_proxy():
     assert SectorProvider(profiles, "").fetch(Topic.SECTOR, GS, make_ctx()).status == DataStatus.NO_PERMISSION
 
 
+# -- monthly official statistics (관세청, KOSIS) ------------------------------------
+from src.change_report.formatting import format_value  # noqa: E402
+from src.change_report.providers.monthly import CUSTOMS_URL, KOSIS_URL, SEEN_KEY  # noqa: E402
+
+S_OIL = Security(market="KR", code="010950", name="S-Oil")
+MEMORY = {"hs": "854232", "flow": "export", "label": "메모리 반도체"}
+CRUDE = {"hs": "2709", "flow": "import", "label": "원유", "unit_price": True}
+SEMI_INDEX = {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 생산지수"}
+
+
+def customs_xml(rows, code="00"):
+    items = "".join(
+        f"<item><year>{year}</year><hsCode>{hs}</hsCode><statKor>품목</statKor><expDlr>{exp}</expDlr>"
+        f"<expWgt>{exp_w}</expWgt><impDlr>{imp}</impDlr><impWgt>{imp_w}</impWgt><balPayments>0</balPayments></item>"
+        for year, hs, exp, exp_w, imp, imp_w in rows
+    )
+    return (f"<response><header><resultCode>{code}</resultCode><resultMsg>NORMAL SERVICE.</resultMsg></header>"
+            f"<body><items>{items}</items></body></response>").encode("utf-8")
+
+
+class FakeMonthly:
+    """Customs XML by (hs, block start) and KOSIS JSON rows by itm."""
+
+    def __init__(self, customs=None, kosis=None):
+        self.customs, self.kosis, self.calls = customs or {}, kosis or {}, []
+
+    def __call__(self, url, params=None, timeout=None):
+        self.calls.append((url, dict(params)))
+        if url == CUSTOMS_URL:
+            rows = [row for row in self.customs.get(params["hsSgn"], [])
+                    if row[0] == "총계" or params["strtYymm"] <= row[0].replace(".", "") <= params["endYymm"]]
+            return FakeResponse(content=customs_xml(rows))
+        if url == KOSIS_URL:
+            return FakeResponse(payload=self.kosis.get(params["itmId"], []))
+        raise AssertionError(url)
+
+
+def monthly_profiles():
+    return Profiles({
+        "005930": StockProfile(code="005930", customs=[MEMORY], kosis=[SEMI_INDEX]),
+        "010950": StockProfile(code="010950", customs=[CRUDE]),
+    })
+
+
+MONTHLY_WEB = dict(
+    customs={
+        "854232": [("2026.11", "854232", 15e9, 1, 0, 0), ("2026.10", "854232", 14e9, 1, 0, 0),
+                   ("2025.11", "854232", 10e9, 1, 0, 0), ("총계", "", 39e9, 3, 0, 0)],
+        # Sub-codes only: summed per month.
+        "2709": [("2026.11", "2709000010", 0, 0, 4e9, 6e9), ("2026.11", "2709000020", 0, 0, 1e9, 1e9),
+                 ("2026.10", "2709000010", 0, 0, 5e9, 7e9)],
+    },
+    kosis={"T10": [
+        {"PRD_DE": "202510", "DT": "150.0", "LST_CHN_DE": "2025-11-28"},
+        {"PRD_DE": "202609", "DT": "170.0", "LST_CHN_DE": "2026-10-31"},
+        {"PRD_DE": "202610", "DT": "180.0", "LST_CHN_DE": "2026-11-30"},
+    ]},
+)
+
+
+def test_monthly_stats_build_latest_month_cards_with_year_on_year():
+    web = FakeMonthly(**MONTHLY_WEB)
+    provider = SectorProvider(monthly_profiles(), "", http_get=web, customs_key="a%2Bb", kosis_key="k")
+    result = provider.fetch(Topic.SECTOR, SAMSUNG, make_ctx())
+    assert result.status == DataStatus.OK
+    cards = {card.metric: card for card in result.cards}
+    export = cards["sector:customs:854232:exp"]
+    assert export.as_of == "2026-11" and export.value == 150.0 and format_value(export) == "150.0억 달러"
+    assert export.source == "관세청 수출입실적" and export.kind == "observed"
+    assert round(cards["sector:customs:854232:exp_yoy"].value, 6) == 50.0
+    index = next(card for card in result.cards if card.source == "KOSIS" and card.kind == "observed")
+    assert index.as_of == "2026-10" and index.value == 180.0 and index.published_at == "2026-11-30"
+    assert round(next(card for card in result.cards if card.metric.endswith("_yoy") and card.source == "KOSIS").value, 6) == 20.0
+    # The encoded portal key is decoded once; the current month is never asked for.
+    customs_calls = [params for url, params in web.calls if url == CUSTOMS_URL]
+    assert customs_calls[0]["serviceKey"] == "a+b" and customs_calls[0]["endYymm"] == "202611"
+    assert customs_calls[1]["endYymm"] == "202511" and customs_calls[1]["strtYymm"] == "202412"
+    kosis_params = next(params for url, params in web.calls if url == KOSIS_URL)
+    assert kosis_params["objL1"] == "00" and kosis_params["objL2"] == "C261" and kosis_params["prdSe"] == "M"
+    # Monthly numbers are background: never events, so they cannot raise a verdict trigger.
+    assert all(card.kind != "event" and card.topic == "sector" for card in result.cards)
+
+
+def test_monthly_crude_unit_price_sums_sub_codes():
+    provider = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB), customs_key="k")
+    cards = {card.metric: card for card in provider.fetch(Topic.SECTOR, S_OIL, make_ctx()).cards}
+    price = cards["sector:customs:2709:imp_unit"]
+    assert round(price.value, 4) == round(5e9 / (7e9 / 1000 * 7.33), 4) and price.unit == "USD_PER_BBL"
+    previous = 5e9 / (7e9 / 1000 * 7.33)
+    assert round(cards["sector:customs:2709:imp_unit_change"].value, 6) == round((price.value / previous - 1) * 100, 6)
+    assert format_value(cards["sector:customs:2709:imp_volume"]) == "700.0만 톤"
+
+
+def test_monthly_cards_are_new_only_on_the_day_a_newer_month_appears():
+    state = {}
+    web = FakeMonthly(**MONTHLY_WEB)
+    first = SectorProvider(monthly_profiles(), "", http_get=web, customs_key="k").fetch(Topic.SECTOR, SAMSUNG, make_ctx(state))
+    assert not any(card.is_new for card in first.cards)  # first look: a baseline, not a change
+    state[SEEN_KEY]["customs:854232"] = {"month": "2026-10", "first_seen": "2026-11-16"}
+    second = SectorProvider(monthly_profiles(), "", http_get=web, customs_key="k").fetch(Topic.SECTOR, SAMSUNG, make_ctx(state))
+    export = next(card for card in second.cards if card.metric == "sector:customs:854232:exp")
+    assert export.is_new and export.published_at == TRADE_DATE.isoformat() and "새 달" in export.note
+    assert state[SEEN_KEY]["customs:854232"]["month"] == "2026-11"
+    later = make_ctx(state)
+    later.trade_date = date(2026, 12, 9)
+    third = SectorProvider(monthly_profiles(), "", http_get=web, customs_key="k").fetch(Topic.SECTOR, SAMSUNG, later)
+    assert not any(card.is_new for card in third.cards if card.source == "관세청 수출입실적")
+
+
+def test_monthly_stats_without_keys_or_with_errors_say_why():
+    no_keys = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB)).fetch(Topic.SECTOR, SAMSUNG, make_ctx())
+    assert no_keys.status == DataStatus.NO_PERMISSION
+    assert "DATA_GO_KR_KEY" in no_keys.detail and "KOSIS_API_KEY" in no_keys.detail
+
+    class Broken(FakeMonthly):
+        def __call__(self, url, params=None, timeout=None):
+            if url == CUSTOMS_URL:
+                return FakeResponse(content=customs_xml([], code="30"))
+            return FakeResponse(payload={"err": "20", "errMsg": "필수요청변수값이 누락되었습니다."})
+
+    broken = SectorProvider(monthly_profiles(), "", http_get=Broken(), customs_key="k", kosis_key="k")
+    result = broken.fetch(Topic.SECTOR, SAMSUNG, make_ctx())
+    assert result.status == DataStatus.FETCH_FAILED and "키 거부" in result.detail and "오류 20" in result.detail
+
+
+def test_tracking_box_shows_month_release_date_and_new_flag():
+    from src.change_report.stocknote.note import _tracking
+    from src.change_report.stocknote.render import _tracking_box
+
+    card = EvidenceCard(security=SAMSUNG.key, topic="sector", metric="sector:x", label="반도체 생산지수(최근 월)",
+                        as_of="2026-10", source="KOSIS", value=180.0, unit="INDEX", category="월간 통계",
+                        published_at="2026-11-30", is_new=True, card_id="E9")
+    box = _tracking_box(_tracking([card], load_registry(), Profiles({}), SAMSUNG.code))
+    assert "2026-10월분 · 공표 2026-11-30" in box and "새 달" in box and "180.0" in box
+
+
+def test_profile_wires_monthly_sources_to_the_right_stocks():
+    profiles = load_profiles()
+    assert profiles.get("005930").customs[0]["hs"] == "854232" and profiles.get("000660").kosis
+    assert all(item.get("unit_price") for item in profiles.get("010950").customs)
+    assert profiles.get("078930").customs and profiles.get("012450").kosis
+    registry = load_registry()
+    for source in ("관세청 수출입실적", "KOSIS"):
+        assert is_allowed(source, registry)
+        assert {"fetch_allowed", "llm_processing_allowed", "external_transfer_allowed", "storage_allowed",
+                "derivative_storage_allowed", "private_distribution_allowed", "retention_days", "terms_url",
+                "verified_at"} <= set(registry["sources"][source] if "sources" in registry else registry[source])
+
+
 def corp_zip(entries):
     rows = "".join(
         f"<list><corp_code>{code}</corp_code><corp_name>{name}</corp_name><stock_code>{stock}</stock_code>"

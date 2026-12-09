@@ -9,6 +9,9 @@ listed in tracking_profile.json ("untracked") and shown in the note instead.
 
 EIA publishes daily values once a week, so the latest value is often a few
 days old; every card carries its own date.
+
+Monthly Korean statistics (관세청 수출입, KOSIS) come from monthly.py and are
+merged into the same answer, so one stock's box shows all of its indicators.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import requests
 from ..models import DataStatus, EvidenceCard, FetchResult, Security, Topic
 from ..tracking import Profiles
 from .base import ALLOWED, Provider, RunContext, UsageRights
+from .monthly import DENIED, MonthlyStats
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +51,14 @@ HttpGet = Callable[..., Any]
 
 class SectorProvider(Provider):
     name = "미국 EIA"
-    rights = UsageRights(redistribute=ALLOWED, basis="미국 에너지정보청 공개 데이터(미국 정부 저작물, 출처 표시)")
+    rights = UsageRights(redistribute=ALLOWED, basis="미국 에너지정보청·관세청·KOSIS 공개 데이터(출처 표시)")
 
-    def __init__(self, profiles: Profiles, api_key: str, http_get: Optional[HttpGet] = None):
+    def __init__(self, profiles: Profiles, api_key: str, http_get: Optional[HttpGet] = None,
+                 customs_key: str = "", kosis_key: str = ""):
         self._profiles = profiles
         self._key = api_key
         self._get = http_get or requests.get
+        self._monthly = MonthlyStats(customs_key, kosis_key, http_get=self._get)
         self._rows: Dict[str, List[Tuple[str, float]]] = {}  # per run: series -> [(date, value)] newest first
         self._failed: Dict[str, str] = {}
 
@@ -64,23 +70,31 @@ class SectorProvider(Provider):
             return self._result(topic, DataStatus.UNSUPPORTED)
         profile = self._profiles.get(security.code)
         untracked = "; ".join(item.get("item", "") for item in profile.untracked if item.get("item"))
-        if not profile.eia:
+        if not (profile.eia or profile.customs or profile.kosis):
             return self._result(topic, DataStatus.UNSUPPORTED, detail=f"무료 자동 자료 없음: {untracked}" if untracked else "")
-        if not self._key:
-            return self._result(topic, DataStatus.NO_PERMISSION, detail="EIA_API_KEY 미설정")
         cards: List[EvidenceCard] = []
         problems: List[str] = []
-        for series in profile.eia:
-            made = self._crack_cards(security, ctx) if series == CRACK else self._series_cards(series, security, ctx)
-            if made:
-                cards.extend(made)
-            else:
-                label = CRACK_LABEL if series == CRACK else SERIES.get(series, (series, ""))[0]
-                problems.append(f"{label}: {self._failed.get(series, '값 없음')}")
+        denied = 0  # parts that failed only for want of (or a refused) key
+        if profile.eia and not self._key:
+            problems.append("미국 EIA: EIA_API_KEY 미설정")
+            denied += 1
+        elif profile.eia:
+            for series in profile.eia:
+                made = self._crack_cards(security, ctx) if series == CRACK else self._series_cards(series, security, ctx)
+                if made:
+                    cards.extend(made)
+                else:
+                    label = CRACK_LABEL if series == CRACK else SERIES.get(series, (series, ""))[0]
+                    problems.append(f"{label}: {self._failed.get(series, '값 없음')}")
+                    denied += "거부" in self._failed.get(series, "")
+        for made, missing in (self._monthly.customs_cards(profile.customs, security, ctx),
+                              self._monthly.kosis_cards(profile.kosis, security, ctx)):
+            cards.extend(made)
+            problems.extend(missing)
+            denied += sum(1 for line in missing if "미설정" in line or DENIED in line)
         if not cards:
-            denied = any("거부" in reason for reason in self._failed.values())
-            return self._result(topic, DataStatus.NO_PERMISSION if denied else DataStatus.FETCH_FAILED,
-                                detail="; ".join(problems))
+            status = DataStatus.NO_PERMISSION if problems and denied == len(problems) else DataStatus.FETCH_FAILED
+            return self._result(topic, status, detail="; ".join(problems))
         return self._result(topic, DataStatus.OK, cards, detail="; ".join(problems))
 
     # -- data ------------------------------------------------------------------

@@ -104,7 +104,8 @@ def _build_kr(settings: Settings) -> MarketSpec:
             DartProvider(settings.dart_api_key, related=load_profiles().related_companies()),
             KindProvider(),
             EcosProvider(settings.ecos_api_key),
-            SectorProvider(load_profiles(), settings.eia_api_key),
+            SectorProvider(load_profiles(), settings.eia_api_key,
+                           customs_key=settings.data_go_kr_key, kosis_key=settings.kosis_api_key),
         ],
         planned_notes={
             Topic.INVESTOR_FLOW.value: "2단계(KIS 계좌 필요)",

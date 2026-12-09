@@ -18,6 +18,8 @@ class StockProfile:
     keywords: List[str] = field(default_factory=list)
     related: List[List[str]] = field(default_factory=list)  # name spellings per related company
     eia: List[str] = field(default_factory=list)
+    customs: List[Dict[str, Any]] = field(default_factory=list)  # 관세청 HS items, see providers/monthly.py
+    kosis: List[Dict[str, Any]] = field(default_factory=list)  # KOSIS table series, see providers/monthly.py
     untracked: List[Dict[str, str]] = field(default_factory=list)
 
 
@@ -53,6 +55,8 @@ def load_profiles(path: Optional[Path] = None) -> Profiles:
         stocks[code] = StockProfile(
             code=code, name=raw.get("name", ""), keywords=list(raw.get("keywords") or []),
             related=[_spellings(item) for item in raw.get("related") or [] if _spellings(item)], eia=list(raw.get("eia") or []),
+            customs=[dict(item) for item in raw.get("customs") or []],
+            kosis=[dict(item) for item in raw.get("kosis") or []],
             untracked=[dict(item) for item in raw.get("untracked") or []],
         )
     return Profiles(stocks)

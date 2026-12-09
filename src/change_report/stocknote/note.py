@@ -89,7 +89,13 @@ def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str
     """Special tracking box: industry indicators, related-company filings, and what is not tracked yet."""
     picked = [card for card in cards
               if card.topic == "sector" or (card.kind == "event" and card.note.startswith(RELATED_NOTE))]
-    return {"cards": [_card(card, registry) for card in picked],
+    rows = []
+    for card in picked:
+        row = _card(card, registry)
+        if card.category == "월간 통계":  # monthly: say when it came out, and flag a newly arrived month
+            row.update(monthly=True, released=card.published_at, fresh=card.is_new)
+        rows.append(row)
+    return {"cards": rows,
             "untracked": [dict(item) for item in profiles.get(code).untracked]}
 
 

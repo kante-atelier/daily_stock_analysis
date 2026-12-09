@@ -1,17 +1,26 @@
 {
-  "_comment": "Per-stock special tracking. eia: free US EIA daily spot series (EIA_API_KEY). related: companies whose DART filings are shown under this stock (A|B = spellings tried against DART corp_name; a miss shows as 관련회사 이름 확인 필요). keywords: words that tie a news article to this stock. untracked: what the owner asked for but has no free automatic source yet, with the reason (shown in the note).",
+  "_comment": "Per-stock special tracking. eia: free US EIA daily spot series (EIA_API_KEY). customs: 관세청 품목별 수출입실적 by HS code (DATA_GO_KR_KEY; flow export|import, unit_price adds per-barrel price and volume). kosis: KOSIS table series (KOSIS_API_KEY; codes from the KOSIS table, e.g. DT_1F02001 광공업생산지수: obj [00 전국, industry code], itm T10 생산지수 원지수, T12 재고지수 원지수). Monthly values are background only, marked new on the day a newer month first appears. related: companies whose DART filings are shown under this stock (A|B = spellings tried against DART corp_name; a miss shows as 관련회사 이름 확인 필요). keywords: words that tie a news article to this stock. untracked: what the owner asked for but has no free automatic source yet, with the reason (shown in the note).",
   "stocks": {
     "005930": {
       "name": "삼성전자",
       "keywords": ["삼성전자", "HBM", "파운드리", "D램", "DRAM", "낸드", "NAND", "메모리 가격", "반도체 수출"],
+      "customs": [{"hs": "854232", "flow": "export", "label": "메모리 반도체(HS 854232, HBM 포함)"}],
+      "kosis": [
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 제조업 생산지수", "unit": "INDEX"},
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T12", "label": "반도체 제조업 재고지수", "unit": "INDEX"}
+      ],
       "untracked": [
-        {"item": "메모리 가격(D램·낸드 현물·고정가)", "reason": "TrendForce(DRAMeXchange) 유료 회원 자료. 무료 API 없음. 기사 요약으로만 다룸"},
-        {"item": "반도체 수출(월간)", "reason": "관세청 수출입실적 API는 무료지만 품목 분류 코드 확인 전. 공공데이터포털 키(DATA_GO_KR_KEY) 필요, 다음 작업"}
+        {"item": "메모리 가격(D램·낸드 현물·고정가)", "reason": "TrendForce(DRAMeXchange) 유료 회원 자료. 무료 API 없음. 기사 요약으로만 다룸"}
       ]
     },
     "000660": {
       "name": "SK하이닉스",
       "keywords": ["SK하이닉스", "하이닉스", "HBM", "D램", "DRAM", "낸드", "NAND", "AI 서버", "엔비디아"],
+      "customs": [{"hs": "854232", "flow": "export", "label": "메모리 반도체(HS 854232, HBM 포함)"}],
+      "kosis": [
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 제조업 생산지수", "unit": "INDEX"},
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T12", "label": "반도체 제조업 재고지수", "unit": "INDEX"}
+      ],
       "untracked": [
         {"item": "D램·낸드 가격", "reason": "TrendForce 유료. 기사 요약으로만 다룸"},
         {"item": "AI 서버 수요", "reason": "공식 무료 수치 없음. 기사·실적 공시로 다룸"}
@@ -22,6 +31,8 @@
       "keywords": ["GS칼텍스", "GS리테일", "GS EPS", "GS E&R", "GS에너지", "정제마진", "지주회사 할인", "GS그룹"],
       "related": ["GS리테일|지에스리테일", "GS칼텍스|지에스칼텍스", "GS에너지|지에스에너지", "GS EPS|지에스이피에스", "GS E&R|지에스이앤알"],
       "eia": ["RBRTE", "CRACK_NYH_321"],
+      "customs": [{"hs": "2709", "flow": "import", "label": "원유(HS 2709)", "unit_price": true}],
+      "kosis": [{"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C192"], "itm": "T10", "label": "석유 정제품 제조업 생산지수", "unit": "INDEX"}],
       "untracked": [
         {"item": "지주회사 할인(순자산가치 대비)", "reason": "자회사 지분율·비상장 자회사 가치 자료가 필요. 다음 작업에서 DART 지분 자료로 상장 자회사분만 계산 예정"},
         {"item": "아시아(싱가포르) 정제마진", "reason": "무료 공식 일별 자료 없음. 미국 뉴욕항 3-2-1 크랙 스프레드를 대용치로 표시"}
@@ -31,8 +42,10 @@
       "name": "S-Oil",
       "keywords": ["S-Oil", "에쓰오일", "정제마진", "국제유가", "원유", "두바이유", "브렌트", "아람코", "샤힌"],
       "eia": ["RBRTE", "RWTC", "CRACK_NYH_321"],
+      "customs": [{"hs": "2709", "flow": "import", "label": "원유(HS 2709)", "unit_price": true}],
+      "kosis": [{"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C192"], "itm": "T10", "label": "석유 정제품 제조업 생산지수", "unit": "INDEX"}],
       "untracked": [
-        {"item": "두바이유·원유 도입 단가", "reason": "EIA에 두바이 일별 값 없음. 한국석유공사 오피넷 무료 API는 국내 주유소 가격만 제공. 월간 수입 단가는 다음 작업(관세청)"},
+        {"item": "두바이유 일별 가격", "reason": "EIA에 두바이 일별 값 없음. 오피넷 무료 API는 국내 주유소 가격만 제공. 대신 관세청 월간 원유 도입 단가를 추적"},
         {"item": "아시아(싱가포르) 정제마진", "reason": "무료 공식 일별 자료 없음. 미국 크랙 스프레드 대용치로 표시"}
       ]
     },
@@ -40,6 +53,11 @@
       "name": "한화에어로스페이스",
       "keywords": ["한화에어로스페이스", "K9", "레드백", "천무", "방산 수출", "수주잔고", "국방예산", "방위사업청", "폴란드"],
       "related": ["한화시스템", "한화오션"],
+      "customs": [{"hs": "9301", "flow": "export", "label": "군용 무기(HS 9301, 자주포·다연장로켓 등)"}],
+      "kosis": [
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C252"], "itm": "T10", "label": "무기 및 총포탄 제조업 생산지수", "unit": "INDEX"},
+        {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C313"], "itm": "T10", "label": "항공기·우주선 및 부품 제조업 생산지수", "unit": "INDEX"}
+      ],
       "untracked": [
         {"item": "방산 수출 계약·수주잔고·인도 일정", "reason": "회사 공시(단일판매·공급계약, 정기보고서)로 추적. 방위사업청 무료 API는 국내 조달 계약 목록이라 수출 계약은 없음"},
         {"item": "국방예산", "reason": "연 1회 확정. 매일 추적할 자료가 아니라 기사 요약으로 다룸"}

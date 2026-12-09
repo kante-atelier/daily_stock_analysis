@@ -278,7 +278,7 @@
     },
     "관세청 수출입실적": {
       "status": "허용",
-      "use": "신성질별 월간 수출입(반도체·원유 수입 단가 후보). 공공데이터포털 무료 키 필요. 주소 apis.data.go.kr/1220000/nnewtempertrade. 품목 코드 확인 뒤 다음 작업에서 연결(아직 받지 않음)",
+      "use": "품목별 월간 수출입(메모리 반도체 HS 854232 수출, 원유 HS 2709 수입 금액·중량으로 단가 계산, 군용 무기 HS 9301 수출). 특별 추적 상자 배경 자료만, 판정 규칙에는 안 씀. 공공데이터포털 무료 키(DATA_GO_KR_KEY). 주소 apis.data.go.kr/1220000/Itemtrade",
       "fetch_allowed": "예",
       "llm_processing_allowed": "예",
       "external_transfer_allowed": "예",
@@ -286,12 +286,12 @@
       "derivative_storage_allowed": "예",
       "private_distribution_allowed": "예",
       "retention_days": null,
-      "terms_url": "https://www.data.go.kr/",
-      "verified_at": ""
+      "terms_url": "https://www.data.go.kr/data/15101609/openapi.do",
+      "verified_at": "2026-12-10"
     },
     "KOSIS": {
       "status": "허용",
-      "use": "통계청 월간 통계(산업생산 등). 무료 키. 아직 받지 않음",
+      "use": "국가데이터처 광공업생산지수(DT_1F02001) 업종별 월간 생산·재고지수(반도체, 석유정제품, 무기·총포탄, 항공기). 특별 추적 상자 배경 자료만, 판정 규칙에는 안 씀. 무료 키(KOSIS_API_KEY)",
       "fetch_allowed": "예",
       "llm_processing_allowed": "예",
       "external_transfer_allowed": "예",
@@ -300,7 +300,7 @@
       "private_distribution_allowed": "예",
       "retention_days": null,
       "terms_url": "https://kosis.kr/openapi/",
-      "verified_at": ""
+      "verified_at": "2026-12-10"
     },
     "KRX OPEN API": {
       "status": "허용",

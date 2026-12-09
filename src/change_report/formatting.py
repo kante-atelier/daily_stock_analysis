@@ -40,6 +40,12 @@ def format_value(card: EvidenceCard) -> str:
         return f"{sign}{mag:,.2f}달러/배럴"
     if card.unit == "USD_PER_GAL":
         return f"{sign}{mag:,.3f}달러/갤런"
+    if card.unit == "USD_100M":
+        return f"{sign}{mag:,.1f}억 달러"
+    if card.unit == "TON_10K":
+        return f"{sign}{mag:,.1f}만 톤"
+    if card.unit == "INDEX":
+        return f"{sign}{mag:,.1f}"
     if card.unit == "KRW_PER_USD":
         return f"{sign}{mag:,.1f}원"
     return f"{sign}{mag:,.2f}"

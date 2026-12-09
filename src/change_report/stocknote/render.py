@@ -11,7 +11,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Set
 
-from . import charts
+from . import charts, icons
+from .news import MY_STOCKS
+from .news import categorize as news_categorize
 from .glossary import STATUS_LABEL, Term, find_terms
 
 STYLE_PATH = Path(__file__).with_name("style.css")
@@ -55,48 +57,175 @@ class _Terms:
         return f'<aside class="terms"><div class="terms-title">용어 풀이</div><ul>{rows}</ul></aside>'
 
 
-def _summary_page(note: Dict[str, Any]) -> str:
-    rows = "".join(
-        f"<tr><td>{_e(item['name'])}</td><td class=\"verdict v-{_e(item['verdict'])}\">{_e(item['verdict'])}</td>"
-        f"<td>{_e(item['confidence'])}</td><td>{_e(item['status'])}{' · 판정 바뀜' if item['flipped'] else ''}</td></tr>"
-        for item in note["summary"]["verdicts"]
+def _badge(item: Dict[str, Any], size: float = 6.2) -> str:
+    badge = item.get("badge") or {}
+    return icons.monogram(badge.get("text") or icons.default_monogram(item.get("name", "")),
+                          badge.get("color") or "#4b5563", size)
+
+
+def _verdict_tag(verdict: str, confidence: str = "") -> str:
+    return (f'<span class="vtag">{icons.verdict_icon(verdict)}<b class="verdict v-{_e(verdict)}">{_e(verdict)}</b>'
+            f'{icons.confidence_dots(confidence)}</span>')
+
+
+def _change_text(change: Dict[str, Any]) -> str:
+    if not change or change.get("value") is None:
+        return '<span class="chg flat">-</span>'
+    return f'<span class="chg {icons.change_class(change["value"])}">{_e(change["text"])}</span>'
+
+
+def _legend() -> str:
+    verdicts = "".join(
+        f'<li>{icons.verdict_icon(row["verdict"], 3.6)}<span><b>{_e(row["verdict"])}</b><br><small>{_e(row["meaning"])}</small></span></li>'
+        for row in icons.legend_rows()
     )
-    market = "".join(f"<li>{_with_refs(line)}</li>" for line in note["market"]["lines"])
-    flipped = ", ".join(note["summary"]["flipped"]) or "없음"
+    dots = " · ".join(f'{icons.confidence_dots(level)} {_e(level)}' for level in icons.CONFIDENCE_DOTS)
+    moods = "".join(
+        f'<span class="mood-step">{icons.mood_icon(key, 4.6)}<span>{_e(label)}<br>'
+        f'<small>{_e(icons.MOOD_RANGE[key])}</small></span></span>'
+        for _floor, key, label in icons.MOOD_SCALE
+    )
+    return (
+        f'<aside class="legend"><div class="legend-title">판정표 (5·20거래일, 코스피 대비) <span class="legend-dots">확신 {dots}</span></div>'
+        f'<ul class="legend-verdicts">{verdicts}</ul>'
+        f'<div class="legend-title">증시 날씨 (코스피 하루 등락률 기준)</div><div class="mood-scale">{moods}</div>'
+        "</aside>"
+    )
+
+
+FONT_DIR = Path(__file__).with_name("fonts")
+POP_FONT = FONT_DIR / "BlackHanSans-Regular.ttf"  # SIL Open Font License (fonts/OFL.txt)
+
+
+def _pop_font_css() -> str:
+    """Embed the POP display font only on loud days, so calm notes stay light."""
+    if not POP_FONT.exists():
+        return ""
+    import base64
+
+    data = base64.b64encode(POP_FONT.read_bytes()).decode("ascii")
+    return f'@font-face {{ font-family: "MerlinPop"; src: url(data:font/ttf;base64,{data}) format("truetype"); }}\n'
+
+
+def _tone_banner(tone: Dict[str, Any]) -> str:
+    level, reasons = tone.get("level", "calm"), tone.get("reasons") or []
+    if level == "big":
+        items = "".join(f'<span class="pop-reason">{_e(reason)}</span>' for reason in reasons)
+        return ('<div class="pop-banner">'
+                f'<div class="pop-burst">{icons.burst(["오늘은", "큰 날!"], 20)}</div>'
+                f'<div class="pop-text"><div class="pop-title">놓치면 안 되는 날</div><div class="pop-reasons">{items}</div></div></div>')
+    if level == "notable":
+        return ('<div class="notable-banner"><b>오늘 주목</b> '
+                + " · ".join(_e(reason) for reason in reasons) + "</div>")
+    return ""
+
+
+def _summary_page(note: Dict[str, Any]) -> str:
+    market = note["market"]
+    mood = market.get("mood") or {"key": "unknown", "label": "자료 없음"}
+    index = market.get("index") or {}
+    index_line = ""
+    if index.get("value"):
+        index_line = (f'<div class="index-line">{_e(index.get("label"))} <b>{_e(index["value"])}</b> '
+                      f'{_change_text(index.get("change") or {})}</div>')
+    spark = icons.sparkline(index.get("spark") or [], color="#2f5d8a", width=34, height=9)
+    others = [line for line in market["lines"] if not index.get("label") or not line.startswith(index["label"])]
+    macro = "<br>".join(_with_refs(line) for line in others)
+    weather = (
+        '<div class="weather">'
+        f'<div class="weather-icon">{icons.mood_icon(mood["key"], 13)}</div>'
+        f'<div class="weather-text"><div class="small">오늘의 증시 날씨</div><div class="weather-label">{_e(mood["label"])}</div>'
+        f"{index_line}" + (f'<div class="macro">{macro}</div>' if macro else "") + "</div>"
+        + (f'<div class="weather-spark">{spark}<div class="tiny">최근 20거래일</div></div>' if spark else "")
+        + "</div>"
+    )
+    rows = []
+    for item in note["summary"]["verdicts"]:
+        line = icons.sparkline(item.get("spark") or [], base=item.get("spark_base") or None,
+                               color=icons.VERDICTS.get(item["verdict"], ("#4b5563", ""))[0])
+        flipped = '<span class="flip">판정 바뀜</span>' if item["flipped"] else ""
+        if item.get("alert") == "big":
+            flipped += '<span class="pop-tag">주목!!</span>'
+        rows.append(
+            f'<div class="vrow alert-{_e(item.get("alert") or "none")}">'
+            f'<div class="vbadge">{_badge(item)}</div>'
+            f'<div class="vname"><b>{_e(item["name"])}</b>{flipped}<div class="tiny">{_e(str(item["status"]).split(" · ")[0])}</div></div>'
+            f'<div class="vverdict">{_verdict_tag(item["verdict"], item["confidence"])}</div>'
+            f'<div class="vchg">{_change_text(item.get("change") or {})}</div>'
+            f'<div class="vspark">{line}</div>'
+            "</div>"
+        )
     return (
         '<section class="page cover">'
         f'<div class="brand">멀린 주식노트</div>'
         f'<h1>{_e(note["trade_date"])}({_e(note["weekday"])})</h1>'
-        f'<p class="meta">{_e(note["session_label"])} · 정보 마감 {_e(note["cutoff"][11:16])} · {_e(note["report_id"])}</p>'
+        f'<p class="meta">{_e(note["session_label"])} · 정보 마감 {_e(note["cutoff"][11:16])}</p>'
         f'<p class="note">{_e(note["session_note"])}</p>'
-        "<h2>오늘 한 장</h2>"
-        f"<h3>시장</h3><ul>{market}</ul>"
-        '<h3>관심 종목 판정</h3><table class="verdicts"><tr><th>종목</th><th>판정</th><th>확신</th><th>상태</th></tr>'
-        f"{rows}</table>"
-        f'<p>판정이 바뀐 종목: {_e(flipped)}</p>'
-        '<p class="small">판정은 발송 뒤 처음 거래할 수 있는 시가부터 5거래일·20거래일째 종가까지 종목 주가 수익률이 '
-        "시장 가격지수 수익률보다 높을지를 봅니다. 배당은 넣지 않으며, 보류는 채점하지 않습니다.</p>"
-        "</section>"
+        + _tone_banner(note.get("tone") or {})
+        + f"{weather}"
+        + '<h3>관심 종목</h3><div class="vhead"><span></span><span>종목</span><span>판정·확신</span>'
+        '<span>오늘</span><span>20일 흐름(회색 코스피)</span></div>'
+        + "".join(rows)
+        + _legend()
+        + "</section>"
     )
+
+
+def _news_entry(item: Dict[str, Any], held: List[str]) -> str:
+    link = html.escape(item["url"], quote=True)
+    also = [name for name in item.get("stocks", []) if name not in held[:1]]
+    tags = f' <span class="tag">함께: {_e(", ".join(also))}</span>' if also else ""
+    head = (f'<div class="news-head"><a href="{link}">{_e(item["title"])}</a>{tags} '
+            f'<span class="tiny">{_e(item["outlet"])} {_e(item["published"][11:16])}</span></div>')
+    summary = list(item.get("summary") or [])
+    body = ""
+    if summary:
+        body = f'<p class="news-lead">{_e(summary[0])}</p>'
+        if summary[1:]:
+            body += '<ul class="news-more">' + "".join(f"<li>{_e(line)}</li>" for line in summary[1:]) + "</ul>"
+    return f'<div class="news-item">{head}{body}</div>'
 
 
 def _news_page(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> str:
     items = note.get("news", {}).get("items", [])
     if not items:
         return ""
-    rows = []
-    for item in items:
-        link = html.escape(item["url"], quote=True)
-        head = f'<div class="news-head"><a href="{link}">{_e(item["title"])}</a> <span class="small">{_e(item["outlet"])} · {_e(item["published"][11:16])}</span></div>'
-        body = "".join(f"<li>{_e(line)}</li>" for line in item["summary"])
-        rows.append(f'<div class="news-item">{head}' + (f"<ul>{body}</ul>" if body else "") + "</div>")
+    order = [stock["name"] for stock in note["stocks"]]
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    rank = lambda item: min([order.index(name) for name in item.get("stocks", []) if name in order] or [99])  # noqa: E731
+    for item in sorted(items, key=rank):  # stable: keeps time order inside one stock
+        category = item.get("category") or news_categorize(item["title"], item.get("summary", []), item.get("stocks", []))
+        groups.setdefault(category, []).append(item)
+    # 오늘 꼭 볼 3가지: the first item of each section, held stocks first.
+    picks = [group[0] for key in icons.SECTION_ORDER for group in [groups.get(key, [])] if group][:3]
+    top = "".join(f"<li><b>{_e(item['title'])}</b></li>" for item in picks)
+    parts = ['<section class="page news"><h2>오늘의 기사</h2>',
+             f'<div class="top3"><div class="legend-title">오늘 꼭 볼 {len(picks)}가지</div><ol>{top}</ol></div>']
+    nav = " ".join(f'{icons.section_icon(key, 3.4)}{_e(key)} {len(groups[key])}' for key in icons.SECTION_ORDER
+                   if groups.get(key))
+    parts.append(f'<p class="news-nav">{nav}</p>')
+    for key in icons.SECTION_ORDER + sorted(set(groups) - set(icons.SECTION_ORDER)):
+        group = groups.get(key)
+        if not group:
+            continue
+        parts.append(f'<h3 class="news-section">{icons.section_icon(key)}{_e(key)}</h3>')
+        if key == MY_STOCKS:
+            by_stock: Dict[str, List[Dict[str, Any]]] = {}
+            for item in group:
+                held = sorted(item.get("stocks") or ["기타"], key=lambda name: order.index(name) if name in order else 99)
+                item = dict(item, stocks=held)
+                by_stock.setdefault(held[0], []).append(item)
+            for name in sorted(by_stock, key=lambda name: order.index(name) if name in order else 99):
+                stock = next((stock for stock in note["stocks"] if stock["name"] == name), {"name": name})
+                parts.append(f'<div class="news-stock">{_badge(stock, 4.4)}<b>{_e(name)}</b></div>')
+                parts += [_news_entry(item, item["stocks"]) for item in by_stock[name]]
+        else:
+            parts += [_news_entry(item, []) for item in group]
     texts = [item["title"] for item in items] + [line for item in items for line in item["summary"]]
-    return (
-        '<section class="page news"><h2>오늘의 기사</h2>'
-        '<p class="small">언론사 기사를 AI가 요약한 글입니다. 시장 설명용이며 판정에는 쓰지 않았습니다. '
-        "요약의 숫자는 기사 본문에 있는 것만 남겼습니다. 원문은 제목을 누르면 열립니다.</p>"
-        + "".join(rows) + terms.box(texts, all_terms) + "</section>"
-    )
+    parts.append('<p class="tiny">언론사 기사를 AI가 요약한 글입니다. 시장 설명용이며 판정에는 쓰지 않았습니다. '
+                 "요약의 숫자는 기사 본문에 있는 것만 남겼습니다. 원문은 제목을 누르면 열립니다.</p>")
+    parts.append(terms.box(texts, all_terms) + "</section>")
+    return "".join(parts)
 
 
 def _tracking_box(tracking: Dict[str, Any]) -> str:
@@ -111,10 +240,14 @@ def _tracking_box(tracking: Dict[str, Any]) -> str:
 
 
 def _stock_page(stock: Dict[str, Any], terms: _Terms, all_terms: List[Term], long_terms: List[Term]) -> str:
-    head = [f'<h2>{_e(stock["name"])} <span class="code">{_e(stock["code"])}</span></h2>']
-    verdict = f'판정 <b class="verdict v-{_e(stock["verdict"])}">{_e(stock["verdict"])}</b>'
+    head = []
+    if stock.get("alert") == "big":
+        head.append('<div class="pop-stock"><span class="pop-chip">큰일</span><span class="pop-line">오늘 이 종목은 꼭 읽기</span></div>')
+    head += [f'<h2 class="stock-title">{_badge(stock, 7)}{_e(stock["name"])} '
+             f'{_change_text(stock.get("change") or {})}</h2>']
+    verdict = f'판정 {_verdict_tag(stock["verdict"], stock["confidence"])}'
     if stock["confidence"]:
-        verdict += f" · 확신 {_e(stock['confidence'])}"
+        verdict += f" 확신 {_e(stock['confidence'])}"
     verdict += f" · {_e(stock['status'])}"
     if stock["previous"]:
         verdict += f" · 이전 {_e(stock['previous'])}"
@@ -183,6 +316,8 @@ def _sources_page(note: Dict[str, Any]) -> str:
         f"<h3>사용한 자료원</h3><ul>{sources}</ul>"
         + (f"<h3>운영 메모</h3><ul>{ops}</ul>" if ops else "")
         + f'<p class="small">판정 잠금 {_e(note["lock"]["hash"][:16])} · {_e(note["lock"]["locked_at"])}</p>'
+        '<p class="small">판정 채점: 발송 뒤 처음 거래할 수 있는 시가부터 5·20거래일째 종가까지 종목 주가 수익률을 '
+        "코스피 가격지수 수익률과 비교합니다. 배당은 넣지 않으며, 보류는 채점하지 않습니다.</p>"
         f'<p class="disclaimer">{_e(note["disclaimer"])}</p></section>'
     )
 
@@ -198,6 +333,9 @@ def render_html(note: Dict[str, Any], css: str = "") -> str:
         # Stamp every printed page (page margin box), so a sample can never pass for a real note.
         stamp = str(note["sample"]).replace("\\", "").replace('"', "'")
         css += f'\n@page {{ @top-center {{ content: "{stamp}"; font-size: 6.6pt; color: #b42318; }} }}\n'
+    tone = (note.get("tone") or {}).get("level", "calm")
+    if tone == "big":
+        css = _pop_font_css() + css
     pages = [_summary_page(note)]
     long_terms = [Term(id=item["id"], term=item["term"], level="long", short=item["short"],
                        aliases=list(item.get("aliases") or [item["term"]]))
@@ -211,5 +349,5 @@ def render_html(note: Dict[str, Any], css: str = "") -> str:
     return (
         "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\">"
         f"<title>멀린 주식노트 {_e(note['trade_date'])}</title><style>{css}</style></head>"
-        f"<body>{''.join(pages)}</body></html>"
+        f'<body class="tone-{_e(tone)}">{"".join(pages)}</body></html>'
     )

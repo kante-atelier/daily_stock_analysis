@@ -19,6 +19,8 @@ class StockProfile:
     related: List[List[str]] = field(default_factory=list)  # name spellings per related company
     eia: List[str] = field(default_factory=list)
     untracked: List[Dict[str, str]] = field(default_factory=list)
+    mono: str = ""  # badge text before the name (monogram, not a logo)
+    color: str = ""
 
 
 @dataclass
@@ -54,5 +56,6 @@ def load_profiles(path: Optional[Path] = None) -> Profiles:
             code=code, name=raw.get("name", ""), keywords=list(raw.get("keywords") or []),
             related=[_spellings(item) for item in raw.get("related") or [] if _spellings(item)], eia=list(raw.get("eia") or []),
             untracked=[dict(item) for item in raw.get("untracked") or []],
+            mono=str(raw.get("mono") or ""), color=str(raw.get("color") or ""),
         )
     return Profiles(stocks)

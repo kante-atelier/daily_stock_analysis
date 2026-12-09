@@ -20,7 +20,7 @@ from ..report import DISCLAIMER, WEEKDAYS_KO, fact_lines, joker_line, market_sum
 from ..providers.kr_dart import RELATED_NOTE
 from ..source_check import CheckedStatement
 from ..tracking import Profiles, load_profiles
-from . import charts
+from . import charts, icons
 from .glossary import Term, find_terms, load_glossary
 from .lock import lock_hash
 from .sources import ALLOWED, is_allowed, load_registry, status_of
@@ -75,6 +75,19 @@ def _statements(items: List[CheckedStatement], problems: List[str], where: str,
             continue
         kept.append({"text": item.text, "cards": list(item.cards)})
     return kept
+
+
+def _badge(security, profiles: Profiles) -> Dict[str, str]:
+    profile = profiles.get(security.code)
+    return {"text": profile.mono or icons.default_monogram(security.name), "color": profile.color or "#4b5563"}
+
+
+def _change(cards: List[EvidenceCard]) -> Dict[str, Any]:
+    """Today's % change of the price card (value for colour, text from the card formatter)."""
+    card = next((card for card in cards if card.metric == "change_pct" and card.value is not None), None)
+    if card is None:
+        return {"value": None, "text": "", "id": ""}
+    return {"value": float(card.value), "text": format_value(card), "id": card.card_id}
 
 
 def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str) -> Dict[str, Any]:
@@ -149,6 +162,8 @@ def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, regist
         "cards": [_card(card, registry) for card in cards],
         "chart": chart,
         "tracking": _tracking(cards, registry, profiles or Profiles(), security.code),
+        "badge": _badge(security, profiles or Profiles()),
+        "change": _change(cards),
     }
 
 
@@ -156,6 +171,54 @@ def _market_lines(spec: MarketSpec, deck: EvidenceDeck, registry) -> List[str]:
     blocked = {card.card_id for card in deck.for_owner(market_key(spec.code)) if not is_allowed(card.source, registry)}
     return [line for line in market_summary_lines(spec, deck)
             if not any(f"[{card_id}]" in line for card_id in blocked)]
+
+
+def _market_mood(spec: MarketSpec, cards: List[EvidenceCard], frames: Dict[str, Any]) -> Dict[str, Any]:
+    """증시 날씨 from the index card (rule in icons.MOOD_SCALE), plus the index sparkline."""
+    change = _change(cards)
+    close = next((card for card in cards if card.metric == "close" and card.value is not None), None)
+    chart = charts.relative_chart(frames.get(market_key(spec.code)), frames.get(market_key(spec.code)), "지수")
+    return {
+        "mood": icons.mood_for(change["value"]),
+        "index": {"label": close.label.split(" ")[0] if close else "", "value": format_value(close) if close else "",
+                  "change": change, "spark": chart["series"][0]["values"] if chart else []},
+    }
+
+
+# Design tone of the day, by fixed rules (never by the AI). Writing stays the same; only the look changes.
+TONE_BIG_INDEX, TONE_NOTABLE_INDEX = 2.0, 1.0  # |KOSPI daily change| %
+TONE_BIG_STOCK, TONE_NOTABLE_STOCK = 7.0, 3.0  # |held stock daily change| %
+
+
+def _day_tone(analyses: List[StockAnalysis], stocks: List[Dict[str, Any]], index_change: Optional[float]) -> Dict[str, Any]:
+    big: List[str] = []
+    notable: List[str] = []
+    if index_change is not None:
+        text = f"코스피 {index_change:+.2f}%"
+        if abs(index_change) >= TONE_BIG_INDEX:
+            big.append(text)
+        elif abs(index_change) >= TONE_NOTABLE_INDEX:
+            notable.append(text)
+    for analysis, stock in zip(analyses, stocks):
+        change = stock["change"]["value"]
+        has_event = "새 공시·경보" in analysis.triggers
+        loud = analysis.big_event or (change is not None and abs(change) >= TONE_BIG_STOCK)
+        warm = (change is not None and abs(change) >= TONE_NOTABLE_STOCK) or stock["flipped"] or has_event
+        parts = []
+        if change is not None and abs(change) >= TONE_NOTABLE_STOCK:
+            parts.append(stock["change"]["text"])
+        if has_event:
+            parts.append("중요 공시·경보" if analysis.big_event else "새 공시")
+        if stock["flipped"]:
+            parts.append("판정 바뀜")
+        if loud and not parts:
+            parts.append("큰 변화")
+        reason = f"{stock['name']} " + " · ".join(parts) if parts else ""
+        stock["alert"] = "big" if loud else ("notable" if warm else "")
+        if reason:
+            (big if loud else notable).append(reason)
+    level = "big" if big else ("notable" if notable else "calm")
+    return {"level": level, "reasons": list(dict.fromkeys(big + notable))}
 
 
 def _texts(note: Dict[str, Any]) -> List[str]:
@@ -220,7 +283,8 @@ def build_note(
         "report_id": rid,
         "report_key": report_key,
         "market": {"code": spec.code, "lines": _market_lines(spec, deck, registry),
-                   "cards": [_card(card, registry) for card in market_cards]},
+                   "cards": [_card(card, registry) for card in market_cards],
+                   **_market_mood(spec, market_cards, frames)},
         "trade_date": trade_date.isoformat(),
         "weekday": WEEKDAYS_KO[trade_date.weekday()],
         "cutoff": cutoff.isoformat(timespec="minutes"),
@@ -230,7 +294,10 @@ def build_note(
         "summary": {
             "verdicts": [
                 {"name": stock["name"], "verdict": stock["verdict"], "confidence": stock["confidence"],
-                 "status": stock["status"], "flipped": stock["flipped"]}
+                 "status": stock["status"], "flipped": stock["flipped"], "badge": stock["badge"],
+                 "change": stock["change"],
+                 "spark": (stock["chart"] or {}).get("series", [{}])[0].get("values", []) if stock["chart"] else [],
+                 "spark_base": (stock["chart"] or {}).get("series", [{}, {}])[1].get("values", []) if stock["chart"] else []}
                 for stock in stocks
             ],
             "flipped": [stock["name"] for stock in stocks if stock["flipped"]],
@@ -245,6 +312,9 @@ def build_note(
         "excluded_cards": excluded,
         "disclaimer": DISCLAIMER,
     }
+    note["tone"] = _day_tone(analyses, stocks, note["market"]["index"]["change"]["value"])
+    for row, stock in zip(note["summary"]["verdicts"], stocks):
+        row["alert"] = stock["alert"]
     note["glossary"] = _glossary(note, glossary if glossary is not None else load_glossary(), frames)
     used = sorted({card["source"] for stock in stocks for card in stock["cards"]}
                   | {card["source"] for card in note["market"]["cards"]})

@@ -1912,3 +1912,74 @@ def test_registry_keeps_permission_records():
         assert all(field in entry for field in fields), name
     assert is_allowed("미국 EIA", registry) and not is_allowed("TrendForce", registry)
     assert not is_allowed("정책브리핑 RSS", registry)
+
+
+# -- first page icons, verdict legend, news sections ------------------------------
+from src.change_report.stocknote import icons as note_icons  # noqa: E402
+
+
+def test_market_mood_scale():
+    assert note_icons.mood_for(None)["key"] == "unknown"
+    assert note_icons.mood_for(2.0)["label"] == "맑음"
+    assert note_icons.mood_for(0.5)["key"] == "partly"
+    assert note_icons.mood_for(0.0)["key"] == "cloud"
+    assert note_icons.mood_for(-0.8)["key"] == "rain"
+    assert note_icons.mood_for(-3.0)["key"] == "storm"
+    assert note_icons.default_monogram("SK하이닉스") == "SK" and note_icons.default_monogram("삼성전자") == "삼"
+
+
+def test_news_categories():
+    assert note_news.categorize("정제마진 반등", [], ["S-Oil"]) == note_news.MY_STOCKS
+    assert note_news.categorize("아무 제목", [], [], "정책·규제") == "정책·규제"
+    assert note_news.categorize("엔비디아 실적 발표", [], []) == "해외"
+    assert note_news.categorize("금융위 공매도 점검", [], []) == "정책·규제"
+    assert note_news.categorize("코스피 반등", [], []) == "시장·거시"
+
+
+def test_first_page_has_legend_icons_and_no_stock_codes(tmp_path):
+    note = note_for(tmp_path)
+    row = note["summary"]["verdicts"][0]
+    assert row["badge"]["text"] and row["change"]["value"] is not None
+    assert note["market"]["mood"]["key"] in {"sun", "partly", "cloud", "rain", "storm", "unknown"}
+    note["news"] = {"status": "ok", "items": [
+        {"outlet": "A", "title": "삼성전자 소식", "url": "https://x.test/1", "published": "2026-12-08T17:00+09:00",
+         "summary": ["무슨 일", "의미"], "stocks": ["삼성전자"]},
+        {"outlet": "A", "title": "금융위 발표", "url": "https://x.test/2", "published": "2026-12-08T17:00+09:00",
+         "summary": [], "stocks": []},
+    ]}
+    html_text = render_html(note)
+    assert "판정표" in html_text and "증시 날씨" in html_text and 'class="mood"' in html_text
+    assert "오늘 꼭 볼 2가지" in html_text and "내 종목" in html_text and "정책·규제" in html_text
+    assert "005930" not in html_text  # the owner asked for names only
+
+
+def test_day_tone_follows_fixed_rules(tmp_path):
+    from src.change_report.stocknote.note import _day_tone
+
+    class A:
+        def __init__(self, big=False, triggers=()):
+            self.big_event, self.triggers = big, list(triggers)
+
+    def stock(name, change, flipped=False):
+        return {"name": name, "change": {"value": change, "text": f"{change:+.2f}%"}, "flipped": flipped}
+
+    calm = _day_tone([A()], [stock("가", 1.0)], 0.4)
+    assert calm["level"] == "calm" and calm["reasons"] == []
+    notable = _day_tone([A(triggers=["새 공시·경보"])], [stock("가", 0.5)], 0.2)
+    assert notable["level"] == "notable" and notable["reasons"] == ["가 새 공시"]
+    big = _day_tone([A(), A(big=True, triggers=["새 공시·경보"])], [stock("가", 3.5), stock("나", -1.0)], -2.4)
+    assert big["level"] == "big" and big["reasons"][0] == "코스피 -2.40%"
+    assert "나 중요 공시·경보" in big["reasons"] and "가 +3.50%" in big["reasons"]
+
+
+def test_big_day_renders_pop_design(tmp_path):
+    note = note_for(tmp_path)
+    note["tone"] = {"level": "big", "reasons": ["코스피 -3.20%"]}
+    note["stocks"][0]["alert"] = "big"
+    html_text = render_html(note)
+    assert 'class="tone-big"' in html_text and "놓치면 안 되는 날" in html_text and "MerlinPop" in html_text
+    assert "꼭 읽기" in html_text
+    note["tone"] = {"level": "calm", "reasons": []}
+    note["stocks"][0]["alert"] = ""
+    calm = render_html(note)
+    assert "놓치면 안 되는 날" not in calm and "base64" not in calm  # the display font is embedded only on loud days

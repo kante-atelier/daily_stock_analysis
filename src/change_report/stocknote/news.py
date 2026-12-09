@@ -52,16 +52,13 @@ SUMMARY_SYSTEM = """당신은 멀린의 기사 요약 담당입니다. 주어진
 - 사실과 기사 속 누군가의 의견·전망을 구분합니다. 의견은 "기사에 인용된 OO는 ~라고 봤습니다"처럼 누구의 말인지 밝힙니다.
 - 숫자는 기사에 나온 그대로만 씁니다. 계산하거나 반올림하지 않습니다.
 - 요약 문장은 세 개 이하, 각 문장은 짧게. 기사 문장을 길게 그대로 옮기지 않습니다.
-- 문장 순서: 첫 문장은 무슨 일이 있었는지, 둘째는 그 뜻(배경·의미), 셋째는 투자자에게 왜 중요한지. 기사에 없으면 그 문장은 쓰지 않습니다.
-- stocks에는 기사가 직접 다룬 종목 이름만, 주어진 관심 종목 목록 안에서 고릅니다.
-- category는 기사의 중심 주제 하나: 시장·거시(지수·환율·금리·수급), 업종·산업(업황·산업 동향), 정책·규제(정부·국회·금융당국), 해외(해외 시장·기업·원자재), 기업(개별 기업 소식)."""
+- stocks에는 기사가 직접 다룬 종목 이름만, 주어진 관심 종목 목록 안에서 고릅니다."""
 
 SUMMARY_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "summary": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
         "stocks": {"type": "array", "items": {"type": "string"}},
-        "category": {"type": "string", "enum": ["시장·거시", "업종·산업", "정책·규제", "해외", "기업"]},
     },
     "required": ["summary", "stocks"],
     "additionalProperties": False,
@@ -78,37 +75,13 @@ class NewsItem:
     stocks: List[str] = field(default_factory=list)
     body_used: bool = False
     body_allowed: bool = False
-    category: str = ""
     problems: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "outlet": self.outlet, "title": self.title, "url": self.url, "published": self.published,
             "summary": list(self.summary), "stocks": list(self.stocks), "body_used": self.body_used,
-            "category": categorize(self.title, self.summary, self.stocks, self.category),
         }
-
-
-# Sections of the news page, in order (Bloomberg "Five Things" / Axios style: few labelled groups).
-MY_STOCKS = "내 종목"
-CATEGORY_WORDS = (
-    ("해외", ("미국", "뉴욕", "나스닥", "연준", "FOMC", "중국", "일본", "유럽", "엔비디아", "국제유가", "트럼프", "월가")),
-    ("정책·규제", ("정부", "국회", "법안", "금융위", "금감원", "규제", "세액공제", "과세", "공정위", "산업부", "기재부")),
-    ("업종·산업", ("반도체", "정유", "방산", "조선", "2차전지", "자동차", "바이오", "업황", "철강", "화학", "D램")),
-)
-
-
-def categorize(title: str, summary: List[str], stocks: List[str], suggested: str = "") -> str:
-    """News section: held stocks first, then the AI's suggestion, then title words, else market."""
-    if stocks:
-        return MY_STOCKS
-    if suggested in ("시장·거시", "업종·산업", "정책·규제", "해외"):
-        return suggested
-    text = " ".join([title] + list(summary))
-    for category, words in CATEGORY_WORDS:
-        if any(word in text for word in words):
-            return category
-    return "시장·거시"
 
 
 def news_outlets(registry: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -355,7 +328,6 @@ class NewsDesk:
                 continue
             if sentence:
                 item.summary.append(sentence)
-        item.category = str(result.data.get("category") or "")
         item.stocks = sorted(set(item.stocks) | {name for name in result.data.get("stocks") or [] if name in names},
                              key=names.index)
         item.body_used = bool(item.summary)

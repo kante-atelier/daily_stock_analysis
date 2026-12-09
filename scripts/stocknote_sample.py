@@ -114,7 +114,7 @@ def _macro(usd: float, usd_change: float, ktb: float, ktb_change: float):
 
 _KEYS = (
     ("전일 대비 등락률", "chg"), ("최근 20거래일 수익률", "r20"), ("거래량(최근", "vol"), ("직전 거래일 종가", "prev"),
-    ("정규장 종가", "close"), ("종가(KRX+NXT 통합)", "close"), ("새 공시", "ev"), ("환율 전일 대비", "usdchg"), ("원/달러 환율", "usd"),
+    ("정규장 종가", "close"), ("새 공시", "ev"), ("환율 전일 대비", "usdchg"), ("원/달러 환율", "usd"),
     ("금리 전일 대비", "ktbchg"), ("국고채", "ktb"), ("기준금리", "base"),
 )
 
@@ -170,8 +170,7 @@ def _issue(code: str, verdict: str, issued: str, expires: str) -> Dict[str, Any]
 SCENARIOS: Dict[str, Dict[str, Any]] = {
     "1-평범한-날": {
         "day": date(2026, 12, 8),
-        "news": True,
-        "moves": {KOSPI[0]: 0.4, "005930": 0.6, "000660": -0.8, "078930": 0.2, "010950": 2.4, "012450": -0.3},
+        "moves": {KOSPI[0]: 0.4, "005930": 0.6, "000660": -0.8, "078930": 0.2, "010950": 3.4, "012450": -0.3},
         "volume": {"010950": 2.6},
         "macro": (1392.5, -2.1, 2.61, -0.01),
         "filings": {},
@@ -263,57 +262,6 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _news(day: date, title: str, outlet: str, hour: str, summary: List[str], stocks=(), category: str = "") -> Dict[str, Any]:
-    item = {"outlet": outlet, "title": title, "url": "https://example.invalid/sample", "body_used": True,
-            "published": f"{day.isoformat()}T{hour}+09:00", "summary": summary, "stocks": list(stocks)}
-    if category:
-        item["category"] = category
-    return item
-
-
-def sample_news(day: date) -> Dict[str, Any]:
-    """Made-up articles (about a normal day's volume) to judge the news page layout."""
-    items = [
-        _news(day, "코스피, 외국인 매수에 사흘 만에 반등", "한국경제", "16:05",
-              ["코스피가 외국인 순매수에 힘입어 사흘 만에 올랐습니다.", "반도체 대형주가 지수 상승을 이끌었습니다.",
-               "기사에 인용된 증권사 연구원은 환율 안정이 외국인 매수에 도움이 됐다고 봤습니다."], category="시장·거시"),
-        _news(day, "원·달러 환율, 미국 고용지표 앞두고 보합", "연합뉴스", "16:40",
-              ["원·달러 환율이 큰 변화 없이 마감했습니다.", "시장은 이번 주 미국 고용지표를 기다리고 있습니다."], category="시장·거시"),
-        _news(day, "한국은행 \"물가 둔화 흐름 이어져\"", "매일경제", "17:20",
-              ["한국은행이 물가 상승세가 둔화하고 있다고 밝혔습니다.", "기준금리 방향에 대한 언급은 없었습니다."], category="시장·거시"),
-        _news(day, "SK하이닉스, 차세대 HBM 공급 협상 막바지", "한국경제", "18:10",
-              ["SK하이닉스가 차세대 HBM 공급 조건을 두고 고객사와 막바지 협상 중이라고 기사가 전했습니다.",
-               "회사는 공식 확인을 하지 않았습니다.", "협상이 끝나면 내년 메모리 실적 전망에 영향을 줄 수 있다고 기사는 봤습니다."],
-              stocks=["SK하이닉스"]),
-        _news(day, "삼성전자, 파운드리 고객사 추가 확보 추진", "매일경제", "17:05",
-              ["삼성전자가 파운드리 신규 고객 확보를 추진한다고 기사가 보도했습니다.", "구체적인 계약 내용은 나오지 않았습니다."],
-              stocks=["삼성전자"]),
-        _news(day, "D램 현물가격 3주째 상승", "연합뉴스", "16:55",
-              ["D램 현물가격이 3주 연속 올랐다고 기사가 전했습니다.", "메모리 업체 실적 기대가 커지고 있습니다."],
-              stocks=["삼성전자", "SK하이닉스"]),
-        _news(day, "정제마진 반등에 정유주 강세", "한국경제", "16:30",
-              ["아시아 정제마진이 반등하면서 정유주가 올랐습니다.", "기사는 겨울철 난방유 수요를 이유로 들었습니다."],
-              stocks=["S-Oil", "GS"]),
-        _news(day, "한화에어로스페이스, 루마니아 자주포 2차 계약 협의", "매일경제", "18:30",
-              ["한화에어로스페이스가 루마니아와 자주포 추가 계약을 협의 중이라고 기사가 전했습니다.",
-               "계약 규모는 공개되지 않았습니다."], stocks=["한화에어로스페이스"]),
-        _news(day, "2차전지 소재주, 중국 증설 소식에 약세", "연합뉴스", "16:20",
-              ["중국 업체의 소재 증설 소식에 국내 2차전지 소재주가 내렸습니다."], category="업종·산업"),
-        _news(day, "금융위, 공매도 전산 시스템 점검 결과 발표", "한국경제", "17:45",
-              ["금융위원회가 공매도 전산 시스템 점검 결과를 발표했습니다.", "위반 사례 처리 일정도 함께 밝혔습니다."],
-              category="정책·규제"),
-        _news(day, "정부, 반도체 세액공제 연장안 국회 제출", "매일경제", "18:50",
-              ["정부가 반도체 시설투자 세액공제 연장안을 국회에 냈습니다.", "통과 여부는 이달 말 결정됩니다."],
-              category="정책·규제"),
-        _news(day, "엔비디아 실적 발표 앞두고 미국 반도체주 혼조", "연합뉴스", "07:10",
-              ["미국 반도체주가 엔비디아 실적 발표를 앞두고 엇갈렸습니다.", "기사는 AI 서버 수요 전망이 관심사라고 전했습니다."],
-              category="해외"),
-        _news(day, "국제유가, 중동 긴장에 2% 상승", "한국경제", "07:30",
-              ["국제유가가 중동 지역 긴장으로 올랐습니다."], category="해외"),
-    ]
-    return {"status": "ok", "items": items}
-
-
 def build(name: str, scenario: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
     day: date = scenario["day"]
     failing = scenario.get("price_fail", set())
@@ -346,8 +294,6 @@ def build(name: str, scenario: Dict[str, Any], out_dir: Path) -> Dict[str, Any]:
         )
     note = outcome.note
     note["sample"] = SAMPLE_NOTICE
-    if scenario.get("news"):
-        note["news"] = sample_news(day)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{name}.json").write_text(json.dumps(note, ensure_ascii=False, indent=1), encoding="utf-8")
     html_text = render_html(note)

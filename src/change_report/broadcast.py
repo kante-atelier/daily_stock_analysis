@@ -1,31 +1,760 @@
 # -*- coding: utf-8 -*-
-"""Attach point for broadcast opinions (YouTube feature, fork PR #1).
+"""Today's stock broadcasts (YouTube) for the evening note. Never used for a verdict.
 
-Called only after the verdict is fixed and logged, so broadcast opinions can
-never influence it. Until PR #1 is merged the service module does not exist
-and this returns nothing.
+Runs only after the verdicts are logged and locked. Steps:
+
+1. Follow three chosen programs by their playlist RSS (not whole channels).
+2. Send each new video URL to Gemini (sound + sampled frames) and get a
+   structured summary: outlook, claims with basis/condition/counter-view,
+   mentions, promising picks, warnings, numbers to check, video times.
+3. Code ties mentions to the watchlist, keeps a ledger of picks so repeated
+   mentions over two weeks can be counted (with the price move since the first
+   mention, computed by code).
+4. Claude writes the one-page overview (common points, split views) and an
+   "AI 확인 의견" for at most a few picks a day. Facts for that check are
+   gathered by code (prices, DART filing list, today's news); a sentence whose
+   number is not in those facts is dropped.
+
+Everything here is reference material: any failure only adds a note.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Optional
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from xml.etree import ElementTree as ET
 
+import requests
+
+from .llm import LLMError
 from .models import Security
+from .settings import DEFAULT_PROGRAMS
 
 logger = logging.getLogger(__name__)
 
+KST = timezone(timedelta(hours=9))
+PLAYLIST_RSS = "https://www.youtube.com/feeds/videos.xml?playlist_id={playlist_id}"
+WATCH_URL = "https://www.youtube.com/watch?v={video_id}"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+ATOM = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept-Language": "ko-KR,ko;q=0.9",
+}
+HTTP_COOKIES = {"CONSENT": "YES+cb", "SOCS": "CAI"}
 
-def broadcast_reference(security: Security) -> Optional[str]:
-    try:
-        from src.services.youtube_broadcast_service import get_youtube_broadcast_service
-    except ImportError:
+MAX_VIDEOS_PER_PROGRAM = 2
+REPEAT_DAYS = 14
+RECHECK_DAYS = 7
+LEDGER_KEEP_DAYS = 120
+TONES = ("단정", "조건부", "관심")
+CHECK_VERDICTS = ("근거 맞음", "일부 맞음", "근거 확인 안 됨", "반대 자료 있음")
+CHECK_LABEL = "🤖 AI 확인 의견"
+NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+GEMINI_PROMPT = """당신은 한국 주식 방송을 정리하는 기록 담당입니다. 이 영상(음성과 화면 모두)을 보고 아래 JSON만 출력하세요.
+
+규칙
+- 방송에서 실제로 나온 내용만 씁니다. 모르면 빈 문자열이나 빈 목록으로 둡니다.
+- 사실과 출연자 의견을 구분하고, 의견은 누가 말했는지(speaker) 적습니다.
+- 숫자는 방송에서 말하거나 화면에 나온 그대로 씁니다.
+- time은 그 말이 나온 영상 시각(예: "12:34" 또는 "1:02:03")입니다.
+- picks: 출연자가 "유망하다, 오를 것 같다, 담아라, 관심 가져라"고 한 종목이나 업종. 보유 여부와 관계없이 모두.
+  tone은 단정(확신하며 말함), 조건부(조건을 달고 말함), 관심(지켜보라는 정도) 중 하나.
+  has_numbers는 근거로 구체적 숫자(실적, 수주, 목표가 등)를 댔으면 true.
+- warnings: "조심하라, 과열이다, 지금 사면 늦다"처럼 경계한 종목·업종.
+- numbers_to_check: 근거로 든 숫자 가운데 공시·통계로 확인할 만한 것.
+
+{
+  "speakers": [{"name": "", "affiliation": "소속(회사·직함)"}],
+  "outlook": ["시장 전망 핵심 3~5줄"],
+  "sectors": ["다룬 업종·종목 이름"],
+  "claims": [{"speaker": "", "claim": "주장", "basis": "근거", "condition": "언제 생각이 바뀌는지/조건", "counter": "반대 의견이 있었으면", "time": ""}],
+  "charts": [{"what": "화면에 나온 차트·자료의 요지", "time": ""}],
+  "mentions": [{"name": "", "code": "6자리 종목코드, 모르면 빈 문자열", "speaker": "", "stance": "긍정|부정|중립", "summary": "한 말 요약", "basis": "근거", "time": ""}],
+  "picks": [{"name": "", "code": "", "kind": "stock|sector", "speaker": "", "claim": "", "basis": "", "condition": "", "horizon": "기간(말했으면)", "tone": "단정|조건부|관심", "has_numbers": false, "time": ""}],
+  "warnings": [{"name": "", "code": "", "kind": "stock|sector", "speaker": "", "claim": "", "time": ""}],
+  "numbers_to_check": [{"text": "", "speaker": "", "time": ""}]
+}"""
+
+OVERVIEW_SYSTEM = """당신은 멀린의 방송 정리 담당입니다. 오늘 주식 방송 프로그램들의 정리본(JSON)만 보고, 1분 안에 읽히는 비교 요약을 씁니다.
+
+- common: 여러 프로그램이 같이 말한 것(최대 3개). 어느 프로그램인지 괄호로 적습니다.
+- split: 프로그램이나 출연자끼리 의견이 갈린 것(최대 3개). "주제: A는 ~, B는 ~" 형식.
+- 정리본에 없는 내용, 기억이나 다른 자료는 보태지 않습니다. 숫자는 정리본에 나온 그대로만 씁니다.
+- 출연자 의견을 사실처럼 쓰지 않습니다."""
+
+OVERVIEW_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "common": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "split": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+    },
+    "required": ["common", "split"],
+    "additionalProperties": False,
+}
+
+CHECK_SYSTEM = """당신은 멀린의 확인 담당입니다. 방송 출연자가 유망하다고 한 종목의 주장이 실제 자료로 뒷받침되는지 따져 봅니다.
+
+- 주어진 자료(F번호)만 씁니다. 기억이나 다른 자료는 쓰지 않습니다.
+- verdict는 근거 맞음, 일부 맞음, 근거 확인 안 됨, 반대 자료 있음 중 하나입니다.
+  자료로 확인할 수 없으면 "근거 확인 안 됨"입니다. 추측으로 채우지 않습니다.
+- lines는 2~3개, 각 문장 끝에 근거 자료 번호를 [F1]처럼 붙입니다.
+  방송 숫자가 공시와 맞는지, 주가가 이미 많이 올랐는지, 반대 자료(악재 공시 등)가 있는지를 봅니다.
+- 숫자는 자료에 있는 그대로만 씁니다. 계산하거나 반올림하지 않습니다.
+- watch는 이 주장이 틀어지는 조건이나 다음에 확인할 것 한 줄입니다.
+- 사라, 팔라는 말은 하지 않습니다."""
+
+CHECK_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": list(CHECK_VERDICTS)},
+        "lines": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "watch": {"type": "string"},
+    },
+    "required": ["verdict", "lines", "watch"],
+    "additionalProperties": False,
+}
+
+
+# -- settings and small helpers ---------------------------------------------------------------
+@dataclass
+class Program:
+    playlist_id: str
+    name: str
+    channel: str = ""
+    window: Optional[Tuple[str, str]] = None  # ("15:00", "18:00") KST
+
+
+def parse_programs(raw: str) -> List[Program]:
+    programs = []
+    for part in re.split(r"[,\n]", raw or ""):
+        bits = [bit.strip() for bit in part.split("|")]
+        if not bits or not bits[0]:
+            continue
+        window = None
+        if len(bits) > 3 and re.match(r"^\d{2}:\d{2}-\d{2}:\d{2}$", bits[3]):
+            start, end = bits[3].split("-")
+            window = (start, end)
+        programs.append(Program(bits[0], bits[1] if len(bits) > 1 and bits[1] else bits[0],
+                                bits[2] if len(bits) > 2 else "", window))
+    return programs
+
+
+def norm_name(name: str) -> str:
+    return re.sub(r"[\s·()（）]", "", str(name or "")).lower()
+
+
+def norm_code(code: str) -> str:
+    match = re.search(r"\d{6}", str(code or ""))
+    return match.group(0) if match else ""
+
+
+def seconds_of(stamp: str) -> Optional[int]:
+    parts = str(stamp or "").strip().split(":")
+    if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts):
         return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def time_link(video_id: str, stamp: str) -> str:
+    seconds = seconds_of(stamp)
+    url = WATCH_URL.format(video_id=video_id)
+    return f"{url}&t={seconds}s" if seconds is not None else url
+
+
+def numbers_in(text: str) -> List[str]:
+    return [match.replace(",", "") for match in NUMBER_RE.findall(text or "")]
+
+
+def unsupported_numbers(sentence: str, source: str) -> List[str]:
+    known = set(numbers_in(source))
+    # Fact ids like F1 are references, not figures.
+    return [number for number in numbers_in(re.sub(r"\[F\d+\]", "", sentence)) if number not in known]
+
+
+def _str(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _items(value: Any, keys: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    """Keep only dict rows with string fields (Gemini output is not trusted to follow the schema)."""
+    rows = []
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, dict):
+            row = {key: _str(item.get(key)) for key in keys}
+            if any(row.values()):
+                rows.append(row)
+    return rows
+
+
+def clean_analysis(data: Dict[str, Any]) -> Dict[str, Any]:
+    picks = []
+    for item in data.get("picks") if isinstance(data.get("picks"), list) else []:
+        if not isinstance(item, dict) or not _str(item.get("name")):
+            continue
+        tone = _str(item.get("tone"))
+        picks.append({
+            "name": _str(item.get("name")), "code": norm_code(item.get("code")),
+            "kind": "sector" if _str(item.get("kind")) == "sector" else "stock",
+            "speaker": _str(item.get("speaker")), "claim": _str(item.get("claim")),
+            "basis": _str(item.get("basis")), "condition": _str(item.get("condition")),
+            "horizon": _str(item.get("horizon")), "tone": tone if tone in TONES else "관심",
+            "has_numbers": bool(item.get("has_numbers")) and bool(NUMBER_RE.search(_str(item.get("basis")))),
+            "time": _str(item.get("time")),
+        })
+    warnings = _items(data.get("warnings"), ("name", "code", "kind", "speaker", "claim", "time"))
+    for row in warnings:
+        row["code"] = norm_code(row["code"])
+    mentions = _items(data.get("mentions"), ("name", "code", "speaker", "stance", "summary", "basis", "time"))
+    for row in mentions:
+        row["code"] = norm_code(row["code"])
+    return {
+        "speakers": _items(data.get("speakers"), ("name", "affiliation")),
+        "outlook": [_str(line) for line in data.get("outlook") or [] if _str(line)][:5],
+        "sectors": [_str(line) for line in data.get("sectors") or [] if _str(line)][:12],
+        "claims": _items(data.get("claims"), ("speaker", "claim", "basis", "condition", "counter", "time"))[:8],
+        "charts": _items(data.get("charts"), ("what", "time"))[:5],
+        "mentions": mentions,
+        "picks": picks,
+        "warnings": warnings,
+        "numbers_to_check": _items(data.get("numbers_to_check"), ("text", "speaker", "time"))[:8],
+    }
+
+
+def parse_gemini(payload: Dict[str, Any]) -> Dict[str, Any]:
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        raise RuntimeError(f"no candidates: {payload.get('promptFeedback') or {}}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict)).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
     try:
-        service = get_youtube_broadcast_service()
-        if not service.is_available():
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", text, re.S)
+        if not match:
+            raise RuntimeError("answer is not JSON")
+        data = json.loads(match.group(0))
+    if not isinstance(data, dict):
+        raise RuntimeError("answer is not a JSON object")
+    return clean_analysis(data)
+
+
+def watch_page_skip(html: str) -> Tuple[Optional[str], Optional[int]]:
+    """(skip reason or None, length in seconds or None) from the public watch page."""
+    length = re.search(r'"lengthSeconds":"(\d+)"', html)
+    seconds = int(length.group(1)) if length else None
+    status = re.search(r'"playabilityStatus":\{"status":"([A-Z_]+)"', html)
+    if status and status.group(1) != "OK":
+        return f"재생 불가({status.group(1).lower()})", seconds
+    if '"isLiveNow":true' in html or '"isUpcoming":true' in html:
+        return "생방송 중이거나 예정", seconds
+    if '"isMembersOnly":true' in html:
+        return "회원 전용", seconds
+    return None, seconds
+
+
+def affiliation_of(speaker: str, speakers: List[Dict[str, str]]) -> str:
+    for row in speakers:
+        if row["name"] and row["name"] in speaker or (speaker and speaker in row["name"]):
+            return row["affiliation"]
+    return ""
+
+
+# -- the desk ---------------------------------------------------------------------------------
+HttpGet = Callable[..., Any]
+HttpPost = Callable[..., Any]
+PriceReader = Callable[[str, str, str], Any]
+CodeResolver = Callable[[str], str]
+FilingLister = Callable[[str, date], List[Dict[str, str]]]
+
+
+@dataclass
+class BroadcastDesk:
+    data_dir: Path
+    gemini_api_key: str
+    gemini_model: str = "gemini-flash-latest"
+    programs: List[Program] = field(default_factory=lambda: parse_programs(DEFAULT_PROGRAMS))
+    llm: Any = None  # Claude (overview and AI checks)
+    claude_model: str = ""
+    ledger: Any = None
+    max_checks: int = 3
+    daily_minutes: int = 300
+    max_video_minutes: int = 120
+    video_fps: float = 0.2
+    timeout: int = 900
+    http_get: Optional[HttpGet] = None
+    http_post: Optional[HttpPost] = None
+    price_reader: Optional[PriceReader] = None
+    resolve_code: Optional[CodeResolver] = None
+    list_filings: Optional[FilingLister] = None
+    notes: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.data_dir = Path(self.data_dir) / "broadcast"
+        self._get = self.http_get or requests.get
+        self._post = self.http_post or requests.post
+
+    # files
+    def _video_path(self, video_id: str) -> Path:
+        return self.data_dir / "videos" / f"{video_id}.json"
+
+    def _load(self, name: str, default: Any) -> Any:
+        path = self.data_dir / name
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    def _save(self, name: str, data: Any) -> None:
+        path = self.data_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(path)
+
+    # 1. find today's videos
+    def _fetch(self, url: str, timeout: int = 20) -> str:
+        response = self._get(url, headers=HTTP_HEADERS, cookies=HTTP_COOKIES, timeout=timeout)
+        response.raise_for_status()
+        return response.text
+
+    def videos_for(self, program: Program, trade_date: date, until: datetime) -> List[Dict[str, Any]]:
+        xml_text = self._fetch(PLAYLIST_RSS.format(playlist_id=program.playlist_id))
+        root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
+        found = []
+        for node in root.findall("atom:entry", ATOM):
+            video_id = _str(node.findtext("yt:videoId", default="", namespaces=ATOM))
+            raw = _str(node.findtext("atom:published", default="", namespaces=ATOM))
+            if not video_id or not raw:
+                continue
+            try:
+                published = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(KST)
+            except ValueError:
+                continue
+            if published.date() != trade_date or published > until:
+                continue
+            hhmm = published.strftime("%H:%M")
+            if program.window and not (program.window[0] <= hhmm <= program.window[1]):
+                continue
+            link = node.find("atom:link", ATOM)
+            url = (link.get("href") if link is not None else "") or WATCH_URL.format(video_id=video_id)
+            if "/shorts/" in url:
+                continue
+            found.append({"video_id": video_id, "title": _str(node.findtext("atom:title", default="", namespaces=ATOM)),
+                          "published": published.isoformat(timespec="minutes"), "url": WATCH_URL.format(video_id=video_id)})
+        found.sort(key=lambda item: item["published"], reverse=True)
+        return found[:MAX_VIDEOS_PER_PROGRAM]
+
+    # 2. Gemini
+    def _gemini(self, video_id: str, clip_seconds: Optional[int]) -> Dict[str, Any]:
+        metadata: Dict[str, Any] = {"fps": self.video_fps}
+        if clip_seconds:
+            metadata.update(start_offset="0s", end_offset=f"{int(clip_seconds)}s")
+        body = {
+            "contents": [{"role": "user", "parts": [
+                {"file_data": {"file_uri": WATCH_URL.format(video_id=video_id)}, "video_metadata": metadata},
+                {"text": GEMINI_PROMPT},
+            ]}],
+            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json",
+                                 "mediaResolution": "MEDIA_RESOLUTION_LOW"},
+        }
+        response = self._post(GEMINI_URL.format(model=self.gemini_model), json=body, timeout=self.timeout,
+                              headers={"x-goog-api-key": self.gemini_api_key, "Content-Type": "application/json"})
+        if response.status_code >= 400:
+            raise RuntimeError(f"Gemini HTTP {response.status_code}")
+        return parse_gemini(response.json())
+
+    def analyse(self, program: Program, video: Dict[str, Any], budget: Dict[str, int]) -> Optional[Dict[str, Any]]:
+        cached = self._load(f"videos/{video['video_id']}.json", None)
+        if cached and cached.get("status") == "ok":
+            return cached
+        try:
+            skip, length = watch_page_skip(self._fetch(video["url"]))
+        except Exception as exc:  # the watch page is only a pre-check
+            logger.info("Watch page unavailable for %s: %s", video["video_id"], type(exc).__name__)
+            skip, length = None, None
+        if skip:
+            self.notes.append(f"방송 건너뜀: {program.name} 「{video['title']}」 ({skip})")
             return None
-        return service.get_context_for_stock(security.code, security.name) or None
-    except Exception as exc:  # reference material only: never fail the report
-        logger.warning("Broadcast reference failed (ignored): %s", type(exc).__name__)
+        clip_limit = self.max_video_minutes * 60
+        cost = min(length or clip_limit, clip_limit)
+        if budget["used"] + cost > self.daily_minutes * 60:
+            self.notes.append(f"방송 분석 한도(하루 {self.daily_minutes}분)로 건너뜀: {program.name}")
+            return None
+        budget["used"] += cost
+        clip = clip_limit if (length is None or length > clip_limit) else None
+        try:
+            analysis = self._gemini(video["video_id"], clip)
+        except Exception as exc:
+            logger.warning("Gemini video analysis failed for %s: %s", video["video_id"], exc)
+            self.notes.append(f"방송 분석 실패: {program.name} 「{video['title']}」")
+            return None
+        record = {**video, "status": "ok", "program": program.name, "channel": program.channel,
+                  "clipped_minutes": self.max_video_minutes if clip else 0, "analysis": analysis}
+        self._save(f"videos/{video['video_id']}.json", record)
+        return record
+
+    # 3. code-only parts
+    def holdings(self, records: List[Dict[str, Any]], securities: List[Security]) -> Dict[str, List[Dict[str, str]]]:
+        found: Dict[str, List[Dict[str, str]]] = {security.key: [] for security in securities}
+        for record in records:
+            speakers = record["analysis"]["speakers"]
+            for mention in record["analysis"]["mentions"]:
+                for security in securities:
+                    if (mention["code"] and mention["code"] == security.code) or norm_name(mention["name"]) == norm_name(security.name):
+                        found[security.key].append({
+                            **mention, "program": record["program"], "affiliation": affiliation_of(mention["speaker"], speakers),
+                            "link": time_link(record["video_id"], mention["time"]),
+                        })
+        return found
+
+    def _code(self, name: str, code: str) -> str:
+        if code:
+            return code
+        if self.resolve_code is None:
+            return ""
+        try:
+            return norm_code(self.resolve_code(name))
+        except Exception as exc:
+            logger.info("Stock code lookup failed: %s", type(exc).__name__)
+            return ""
+
+    def _closes(self, code: str, trade_date: date, days: int = 400) -> List[Tuple[str, float]]:
+        if not code or self.price_reader is None:
+            return []
+        try:
+            frame = self.price_reader(code, (trade_date - timedelta(days=days)).isoformat(), trade_date.isoformat())
+        except Exception as exc:
+            logger.info("Price lookup failed for a broadcast pick: %s", type(exc).__name__)
+            return []
+        if frame is None or not len(frame) or "Close" not in getattr(frame, "columns", []):
+            return []
+        frame = frame[frame["Close"].notna()].sort_index()
+        return [(index.date().isoformat(), float(value)) for index, value in frame["Close"].items()]
+
+    def update_ledger(self, records: List[Dict[str, Any]], trade_date: date) -> List[Dict[str, Any]]:
+        """Today's picks replace any earlier rows of the same day; old rows are trimmed."""
+        day = trade_date.isoformat()
+        rows = [row for row in self._load("picks.json", []) if row.get("date") != day
+                and row.get("date", "") >= (trade_date - timedelta(days=LEDGER_KEEP_DAYS)).isoformat()]
+        for record in records:
+            speakers = record["analysis"]["speakers"]
+            for pick in record["analysis"]["picks"]:
+                code = self._code(pick["name"], pick["code"]) if pick["kind"] == "stock" else ""
+                rows.append({"date": day, "program": record["program"], "video_id": record["video_id"],
+                             "name": pick["name"], "code": code, "kind": pick["kind"], "speaker": pick["speaker"],
+                             "affiliation": affiliation_of(pick["speaker"], speakers), "tone": pick["tone"],
+                             "claim": pick["claim"], "has_numbers": pick["has_numbers"]})
+        self._save("picks.json", rows)
+        return rows
+
+    def repeated(self, rows: List[Dict[str, Any]], trade_date: date) -> List[Dict[str, Any]]:
+        since = (trade_date - timedelta(days=REPEAT_DAYS - 1)).isoformat()
+        groups: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            if row["date"] < since:
+                continue
+            key = row["code"] or norm_name(row["name"])
+            group = groups.setdefault(key, {"name": row["name"], "code": row["code"], "kind": row["kind"],
+                                            "count": 0, "programs": set(), "first": row["date"]})
+            group["count"] += 1
+            group["programs"].add(row["program"])
+            group["first"] = min(group["first"], row["date"])
+        result = []
+        for group in sorted(groups.values(), key=lambda g: (-len(g["programs"]), -g["count"], g["first"])):
+            if group["count"] < 2:
+                continue
+            item = {**group, "programs": sorted(group["programs"]), "move_pct": None, "move_base": ""}
+            closes = self._closes(group["code"], trade_date, days=REPEAT_DAYS + 10) if group["code"] else []
+            base = [close for day, close in closes if day <= group["first"]]
+            if closes and base and closes[-1][0] > group["first"]:
+                item["move_pct"] = round((closes[-1][1] / base[-1] - 1) * 100, 1)
+                item["move_base"] = f"{group['first']} 종가 대비 {closes[-1][0]} 종가"
+            result.append(item)
+        return result[:8]
+
+    # 4. Claude parts
+    def overview(self, records: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+        if self.llm is None or len(records) < 2:
+            return {"common": [], "split": []}
+        compact = [{"program": record["program"], "outlook": record["analysis"]["outlook"],
+                    "claims": record["analysis"]["claims"], "picks": [p["name"] for p in record["analysis"]["picks"]],
+                    "warnings": [w["name"] for w in record["analysis"]["warnings"]]} for record in records]
+        source = json.dumps(compact, ensure_ascii=False)
+        try:
+            result = self.llm.complete_json(role="broadcast_overview", model=self.claude_model, system=OVERVIEW_SYSTEM,
+                                            user=source, schema=OVERVIEW_SCHEMA)
+        except LLMError as exc:
+            self.notes.append(f"방송 비교 요약 실패({exc.reason_ko()})")
+            return {"common": [], "split": []}
+        if self.ledger is not None:
+            self.ledger.add("broadcast", "broadcast", result)
+        data = result.data
+        return {key: [line for line in data.get(key, []) if not unsupported_numbers(line, source)][:3]
+                for key in ("common", "split")}
+
+    def _facts(self, pick: Dict[str, Any], trade_date: date, news: List[Dict[str, Any]],
+               index_closes: List[Tuple[str, float]]) -> List[str]:
+        facts: List[str] = []
+        closes = self._closes(pick["code"], trade_date)
+        if len(closes) >= 2:
+            last_day, last = closes[-1]
+            facts.append(f"{last_day} 종가 {last:,.0f}원")
+            for sessions in (20, 60):
+                if len(closes) > sessions:
+                    facts.append(f"최근 {sessions}거래일 주가 {(last / closes[-sessions - 1][1] - 1) * 100:+.1f}%")
+            window = [close for _, close in closes[-250:]]
+            high = max(window)
+            facts.append(f"최근 1년 최고 종가 {high:,.0f}원, 지금은 최고가 대비 {(last / high - 1) * 100:+.1f}%")
+            if len(index_closes) > 20:
+                facts.append(f"같은 기간 코스피 최근 20거래일 {(index_closes[-1][1] / index_closes[-21][1] - 1) * 100:+.1f}%")
+        if self.list_filings is not None:
+            try:
+                for row in self.list_filings(pick["code"], trade_date)[:8]:
+                    facts.append(f"{row.get('date', '')} DART 공시: {row.get('title', '')}")
+            except Exception as exc:
+                logger.info("Filing list failed for a broadcast pick: %s", type(exc).__name__)
+        for item in news:
+            text = " ".join([item.get("title", "")] + list(item.get("summary") or []))
+            if pick["name"] and pick["name"] in text:
+                facts.append(f"오늘 기사({item.get('outlet', '')}): {text[:300]}")
+        return facts
+
+    def check(self, picks: List[Dict[str, Any]], repeated: List[Dict[str, Any]], trade_date: date,
+              news: List[Dict[str, Any]]) -> None:
+        """Adds pick["check"] for at most max_checks stock picks. Mutates picks."""
+        if self.llm is None or self.max_checks <= 0:
+            return
+        checked = self._load("checks.json", {})
+        recent = (trade_date - timedelta(days=RECHECK_DAYS - 1)).isoformat()
+        counts = {item["code"]: item["count"] for item in repeated if item["code"]}
+        candidates, seen = [], set()
+        for pick in picks:
+            if pick["kind"] != "stock" or not pick["code"] or pick["code"] in seen:
+                continue
+            seen.add(pick["code"])
+            if checked.get(pick["code"], {}).get("date", "") >= recent:
+                pick["check"] = {**checked[pick["code"]], "reused": True}
+                continue
+            candidates.append(pick)
+        candidates.sort(key=lambda p: (-counts.get(p["code"], 1), not p["has_numbers"], TONES.index(p["tone"])))
+        index_closes = self._closes("KS11", trade_date) if candidates else []
+        for pick in candidates[: self.max_checks]:
+            facts = self._facts(pick, trade_date, news, index_closes)
+            if not facts:
+                pick["check"] = {"verdict": "근거 확인 안 됨", "lines": [], "watch": "", "facts": [],
+                                 "date": trade_date.isoformat(), "note": "자료를 가져오지 못함"}
+                continue
+            numbered = [f"F{i}. {fact}" for i, fact in enumerate(facts, 1)]
+            user = (f"종목: {pick['name']}\n방송 주장({pick['program']}, {pick['speaker']}): {pick['claim']}\n"
+                    f"방송이 든 근거: {pick['basis'] or '없음'}\n조건: {pick['condition'] or '없음'}\n\n자료:\n"
+                    + "\n".join(numbered))
+            try:
+                result = self.llm.complete_json(role="broadcast_check", model=self.claude_model, system=CHECK_SYSTEM,
+                                                user=user, schema=CHECK_SCHEMA)
+            except LLMError as exc:
+                self.notes.append(f"AI 확인 의견 실패: {pick['name']}({exc.reason_ko()})")
+                continue
+            if self.ledger is not None:
+                self.ledger.add("broadcast", pick["code"], result)
+            source = "\n".join(numbered)
+            lines = [line for line in result.data.get("lines", []) if not unsupported_numbers(line, source)]
+            watch = result.data.get("watch", "")
+            if unsupported_numbers(watch, source):
+                watch = ""
+            verdict = result.data.get("verdict", "")
+            pick["check"] = {"verdict": verdict if verdict in CHECK_VERDICTS else "근거 확인 안 됨",
+                             "lines": lines, "watch": watch, "facts": numbered, "date": trade_date.isoformat()}
+            checked[pick["code"]] = pick["check"]
+        self._save("checks.json", {code: item for code, item in checked.items()
+                                   if item.get("date", "") >= (trade_date - timedelta(days=60)).isoformat()})
+
+    # all together
+    def run(self, trade_date: date, now: datetime, securities: List[Security],
+            news: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        self.notes = []
+        if not self.gemini_api_key:
+            return {"status": "off", "notes": ["방송 요약 꺼짐(Gemini 키 없음)"]}
+        records: List[Dict[str, Any]] = []
+        budget = {"used": 0}
+        for program in self.programs:
+            try:
+                videos = self.videos_for(program, trade_date, now)
+            except Exception as exc:
+                logger.warning("Playlist feed failed for %s: %s", program.playlist_id, type(exc).__name__)
+                self.notes.append(f"방송 목록 확인 실패: {program.name}")
+                continue
+            if not videos:
+                self.notes.append(f"오늘 올라온 영상 없음: {program.name}")
+            for video in videos:
+                record = self.analyse(program, video, budget)
+                if record:
+                    records.append(record)
+        if not records:
+            return {"status": "no_videos", "date": trade_date.isoformat(), "programs": [], "notes": self.notes}
+
+        rows = self.update_ledger(records, trade_date)
+        repeated = self.repeated(rows, trade_date)
+        code_by_name = {norm_name(row["name"]): row["code"] for row in rows if row["date"] == trade_date.isoformat()}
+        today_picks, warnings = [], []
+        for record in records:
+            speakers = record["analysis"]["speakers"]
+            for pick in record["analysis"]["picks"]:
+                today_picks.append({**pick, "code": pick["code"] or code_by_name.get(norm_name(pick["name"]), ""),
+                                    "program": record["program"], "affiliation": affiliation_of(pick["speaker"], speakers),
+                                    "link": time_link(record["video_id"], pick["time"])})
+            for warning in record["analysis"]["warnings"]:
+                warnings.append({**warning, "program": record["program"],
+                                 "link": time_link(record["video_id"], warning["time"])})
+        self.check(today_picks, repeated, trade_date, news or [])
+        numbers = [{**row, "program": record["program"], "link": time_link(record["video_id"], row["time"])}
+                   for record in records for row in record["analysis"]["numbers_to_check"]]
+        return {
+            "status": "ok",
+            "date": trade_date.isoformat(),
+            "overview": {**self.overview(records), "numbers": numbers[:6]},
+            "holdings": self.holdings(records, securities),
+            "picks": {"today": today_picks, "repeated": repeated, "warnings": warnings},
+            "programs": [_program_view(record) for record in records],
+            "notes": self.notes,
+        }
+
+
+def _program_view(record: Dict[str, Any]) -> Dict[str, Any]:
+    analysis, video_id = record["analysis"], record["video_id"]
+    speakers = analysis["speakers"]
+    return {
+        "program": record["program"], "channel": record.get("channel", ""), "title": record["title"],
+        "url": record["url"], "published": record["published"], "clipped_minutes": record.get("clipped_minutes", 0),
+        "speakers": speakers, "outlook": analysis["outlook"], "sectors": analysis["sectors"],
+        "claims": [{**claim, "affiliation": affiliation_of(claim["speaker"], speakers),
+                    "link": time_link(video_id, claim["time"])} for claim in analysis["claims"]],
+        "charts": [{**chart, "link": time_link(video_id, chart["time"])} for chart in analysis["charts"]],
+    }
+
+
+# -- outputs ----------------------------------------------------------------------------------
+def holding_text(digest: Dict[str, Any], security: Security) -> Optional[str]:
+    """Plain lines for one watchlist stock (the text report's 참고 box)."""
+    if digest.get("status") != "ok":
         return None
+    mentions = digest.get("holdings", {}).get(security.key) or []
+    if not mentions:
+        return "오늘 세 방송에서 언급 없음"
+    lines = []
+    for item in mentions[:4]:
+        who = item["speaker"] + (f"({item['affiliation']})" if item.get("affiliation") else "")
+        line = f"{item['program']} · {who}: {item['summary'] or item['stance']}"
+        if item.get("basis"):
+            line += f" / 근거: {item['basis']}"
+        if item.get("time"):
+            line += f" ▶{item['time']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def check_lines(check: Dict[str, Any]) -> List[str]:
+    if not check:
+        return []
+    head = f"{CHECK_LABEL} ─ {check['verdict']}"
+    if check.get("reused"):
+        head += f" ({check['date']} 확인)"
+    lines = [head] + [f"· {line}" for line in check.get("lines", [])]
+    if check.get("watch"):
+        lines.append(f"· 틀어질 때: {check['watch']}")
+    if check.get("note"):
+        lines.append(f"· {check['note']}")
+    return lines
+
+
+def render_messages(digest: Dict[str, Any], esc: Callable[[str], str]) -> List[str]:
+    """Telegram text (used when the PDF cannot be sent)."""
+    if digest.get("status") != "ok":
+        return []
+    lines = [f"<b>📺 오늘의 방송 · {digest['date']}</b>", "※ 출연자 의견입니다. 판정에는 쓰지 않았습니다."]
+    overview = digest.get("overview", {})
+    if overview.get("common"):
+        lines += ["", "<b>여러 방송이 같이 말한 것</b>"] + [f"• {esc(line)}" for line in overview["common"]]
+    if overview.get("split"):
+        lines += ["", "<b>의견이 갈린 것</b>"] + [f"• {esc(line)}" for line in overview["split"]]
+    picks = digest.get("picks", {})
+    if picks.get("today"):
+        lines += ["", "<b>🔭 방송이 꼽은 유망 종목·업종</b>"]
+        for pick in picks["today"][:8]:
+            who = pick["speaker"] + (f"({pick['affiliation']})" if pick.get("affiliation") else "")
+            flag = "" if pick["has_numbers"] else " ⚠근거 숫자 없음"
+            lines.append(f"• <b>{esc(pick['name'])}</b> · {esc(pick['program'])} {esc(who)} · {pick['tone']}{flag}")
+            lines.append(f"  {esc(pick['claim'])}" + (f" / 근거: {esc(pick['basis'])}" if pick["basis"] else ""))
+            lines += [f"  {esc(line)}" for line in check_lines(pick.get("check") or {})]
+    if picks.get("repeated"):
+        lines += ["", "<b>여러 번 나온 것 (최근 2주)</b>"]
+        for item in picks["repeated"]:
+            move = f" · 첫 언급 뒤 {item['move_pct']:+.1f}%" if item.get("move_pct") is not None else ""
+            lines.append(f"• {esc(item['name'])} {item['count']}회 · {len(item['programs'])}개 방송 · 처음 {item['first']}{move}")
+    if picks.get("warnings"):
+        lines += ["", "<b>조심하라고 한 것</b>"] + [
+            f"• {esc(item['name'])} · {esc(item['program'])}: {esc(item['claim'])}" for item in picks["warnings"][:5]]
+    messages = ["\n".join(lines)]
+    for program in digest.get("programs", []):
+        body = [f"<b>📺 {esc(program['program'])}</b> · {esc(program['title'])}", program["url"]]
+        body += [f"• {esc(line)}" for line in program["outlook"]]
+        for claim in program["claims"][:5]:
+            who = claim["speaker"] + (f"({claim['affiliation']})" if claim.get("affiliation") else "")
+            body.append(f"• {esc(who)}: {esc(claim['claim'])}" + (f" ▶{claim['time']}" if claim["time"] else ""))
+        messages.append("\n".join(body))
+    return messages
+
+
+# -- default wiring ---------------------------------------------------------------------------
+def build_desk(settings: Any, llm: Any = None, ledger: Any = None) -> BroadcastDesk:
+    from .providers.kr_dart import API_BASE, DartProvider
+    from .providers.kr_price import _fdr_reader
+
+    dart = DartProvider(settings.dart_api_key) if settings.dart_api_key else None
+    names: Dict[str, str] = {}
+
+    def resolve(name: str) -> str:
+        if dart is None:
+            return ""
+        if not names:
+            for node in dart._corp_index().iter("list"):
+                code = (node.findtext("stock_code") or "").strip()
+                if code:
+                    names[norm_name(node.findtext("corp_name") or "")] = code
+        return names.get(norm_name(name), "")
+
+    def filings(code: str, trade_date: date) -> List[Dict[str, str]]:
+        if dart is None:
+            return []
+        from .providers.base import RunContext
+
+        ctx = RunContext(market="KR", trade_date=trade_date, prev_trade_date=trade_date, cutoff=datetime.now(KST),
+                         collected_at="", state={"watch_codes": [code]})
+        corp = dart._corp_code(code, ctx)
+        if not corp:
+            return []
+        response = requests.get(f"{API_BASE}/list.json", timeout=15, params={
+            "crtfc_key": settings.dart_api_key, "corp_code": corp, "page_count": 20,
+            "bgn_de": (trade_date - timedelta(days=90)).strftime("%Y%m%d"), "end_de": trade_date.strftime("%Y%m%d")})
+        payload = response.json()
+        return [{"date": f"{row['rcept_dt'][:4]}-{row['rcept_dt'][4:6]}-{row['rcept_dt'][6:]}", "title": row["report_nm"]}
+                for row in payload.get("list") or [] if row.get("rcept_dt") and row.get("report_nm")]
+
+    return BroadcastDesk(
+        data_dir=settings.data_dir, gemini_api_key=settings.gemini_api_key, gemini_model=settings.broadcast_model,
+        programs=parse_programs(settings.broadcast_programs), llm=llm, claude_model=settings.analysis_model,
+        ledger=ledger, max_checks=settings.broadcast_max_checks, daily_minutes=settings.broadcast_daily_minutes,
+        max_video_minutes=settings.broadcast_max_video_minutes, price_reader=_fdr_reader, resolve_code=resolve,
+        list_filings=filings,
+    )

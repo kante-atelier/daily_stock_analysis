@@ -183,6 +183,8 @@ def _texts(note: Dict[str, Any]) -> List[str]:
         texts.append(stock["status"])
     for item in note.get("news", {}).get("items", []):
         texts += [item["title"]] + list(item["summary"])
+    for program in note.get("broadcast", {}).get("programs", []):
+        texts += list(program.get("outlook", [])) + [claim["claim"] for claim in program.get("claims", [])]
     return texts
 
 
@@ -222,6 +224,7 @@ def build_note(
     registry: Optional[Dict[str, Dict[str, Any]]] = None,
     news: Optional[Dict[str, Any]] = None,
     profiles: Optional[Profiles] = None,
+    broadcast: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     frames = frames or {}
     profiles = profiles if profiles is not None else load_profiles()
@@ -230,6 +233,11 @@ def build_note(
     excluded: List[Dict[str, Any]] = []
     rid = report_id(spec.code, trade_date)
     stocks = [_stock(spec, deck, analysis, registry, problems, excluded, frames, profiles) for analysis in analyses]
+    broadcast = dict(broadcast or {"status": "not_run"})
+    for stock in stocks:
+        # Display only, outside the locked fields: what the broadcasts said about this stock.
+        stock["broadcast"] = {"status": broadcast.get("status", "not_run"),
+                              "mentions": list((broadcast.get("holdings") or {}).get(stock["security"], []))}
     market_cards = [card for card in deck.for_owner(market_key(spec.code)) if is_allowed(card.source, registry)]
     note: Dict[str, Any] = {
         "schema": NOTE_SCHEMA,
@@ -255,7 +263,7 @@ def build_note(
         "common_risk": common_risk or {},
         # Filled in later phases; the template shows nothing while these are empty.
         "news": {"status": (news or {}).get("status", "not_run"), "items": list((news or {}).get("items", []))},
-        "broadcast": {"status": "not_ready", "items": []},
+        "broadcast": broadcast,
         "scorecard": {"status": "not_ready"},
         "ops_notes": list(ops_notes or []) + list((news or {}).get("notes", [])),
         "problems": problems,

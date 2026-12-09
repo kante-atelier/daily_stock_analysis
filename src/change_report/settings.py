@@ -80,6 +80,15 @@ def parse_watchlist(raw: str) -> List[Tuple[str, str]]:
     return items
 
 
+# Broadcast programs followed by playlist RSS: playlist id | program name | channel | upload window (KST).
+# 마켓 브리핑 uploads several clips a day; only the after-close ones (15:00-18:00) are used.
+DEFAULT_PROGRAMS = (
+    "PLh6kUo7pqm_7boGq7-3vPXgUN2Xq6vq8i|마켓 브리핑|한국경제TV|15:00-18:00,"
+    "PLQvqXcm97CTA13yvkhQFRurvvq3iRopiY|클로징벨 라이브|삼프로TV|,"
+    "PLQvqXcm97CTBs7AX8GsFCNIwetbbcja1c|여의도 인사이트|삼프로TV|"
+)
+
+
 @dataclass
 class Settings:
     watchlist: List[Tuple[str, str]] = field(default_factory=list)
@@ -132,6 +141,13 @@ class Settings:
     # News articles for the market explanation only (never for verdicts). Off unless set in the env.
     news_enabled: bool = False
     news_max_articles: int = 12
+    # Broadcast (YouTube) summary for the note only (never for verdicts). Runs only with a Gemini key.
+    gemini_api_key: str = ""
+    broadcast_model: str = "gemini-flash-latest"
+    broadcast_programs: str = ""
+    broadcast_max_checks: int = 3
+    broadcast_daily_minutes: int = 300
+    broadcast_max_video_minutes: int = 120
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -188,4 +204,10 @@ class Settings:
             notion_parent_page_id=notion_page_id(_env("NOTION_PARENT_PAGE_ID")),
             news_enabled=_env_bool("NEWS_ENABLED", True),
             news_max_articles=max(0, _env_int("NEWS_MAX_ARTICLES", 12)),
+            gemini_api_key=_env("BROADCAST_GEMINI_API_KEY") or _env("GEMINI_API_KEY"),
+            broadcast_model=_env("BROADCAST_GEMINI_MODEL", "gemini-flash-latest"),
+            broadcast_programs=_env("BROADCAST_PROGRAMS", DEFAULT_PROGRAMS),
+            broadcast_max_checks=max(0, _env_int("BROADCAST_MAX_CHECKS", 3)),
+            broadcast_daily_minutes=max(10, _env_int("BROADCAST_DAILY_MINUTES", 300)),
+            broadcast_max_video_minutes=max(10, _env_int("BROADCAST_MAX_VIDEO_MINUTES", 120)),
         )

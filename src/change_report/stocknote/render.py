@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 
 from . import charts
+from ..broadcast import CHECK_LABEL as BROADCAST_CHECK_LABEL
 from .glossary import STATUS_LABEL, Term, find_terms
 
 STYLE_PATH = Path(__file__).with_name("style.css")
@@ -99,6 +100,133 @@ def _news_page(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> 
     )
 
 
+def _who(item: Dict[str, Any]) -> str:
+    who = item.get("speaker", "")
+    return who + (f" ({item['affiliation']})" if item.get("affiliation") else "")
+
+
+def _time(item: Dict[str, Any]) -> str:
+    if not item.get("time"):
+        return ""
+    return f' <a class="time" href="{html.escape(item.get("link", ""), quote=True)}">▶ {_e(item["time"])}</a>'
+
+
+def _check_box(check: Dict[str, Any]) -> str:
+    if not check:
+        return ""
+    head = f'{_e(BROADCAST_CHECK_LABEL)} ─ <b>{_e(check["verdict"])}</b>'
+    if check.get("reused"):
+        head += f' <span class="small">({_e(check["date"])} 확인)</span>'
+    rows = [f"<li>{_e(line)}</li>" for line in check.get("lines", [])]
+    if check.get("watch"):
+        rows.append(f"<li>틀어질 때: {_e(check['watch'])}</li>")
+    if check.get("note"):
+        rows.append(f"<li>{_e(check['note'])}</li>")
+    facts = "".join(f"<li>{_e(fact)}</li>" for fact in check.get("facts", []))
+    return (f'<div class="ai-check"><div>{head}</div><ul>{"".join(rows)}</ul>'
+            + (f'<details><summary class="small">확인에 쓴 자료</summary><ul class="small">{facts}</ul></details>' if facts else "")
+            + "</div>")
+
+
+def _broadcast_pages(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> List[str]:
+    digest = note.get("broadcast") or {}
+    if digest.get("status") != "ok":
+        return []
+    overview, picks = digest.get("overview", {}), digest.get("picks", {})
+    first = ['<section class="page broadcast"><h2>오늘의 방송 한눈에</h2>',
+             '<p class="small">유튜브 주식 방송 출연자의 의견을 AI(Gemini)가 정리한 글입니다. 판정에는 쓰지 않았습니다.</p>']
+    if overview.get("common"):
+        first.append("<h3>여러 방송이 같이 말한 것</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in overview["common"]) + "</ul>")
+    if overview.get("split"):
+        first.append("<h3>의견이 갈린 것</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in overview["split"]) + "</ul>")
+    rows = []
+    for stock in note["stocks"]:
+        mentions = stock.get("broadcast", {}).get("mentions", [])
+        text = "; ".join(f"{m['program']} {m['speaker']} {m['summary'] or m['stance']}" for m in mentions[:2]) or "언급 없음"
+        rows.append(f"<li><b>{_e(stock['name'])}</b> {_e(text)}</li>")
+    first.append("<h3>내 종목 언급</h3><ul>" + "".join(rows) + "</ul>")
+    if overview.get("numbers"):
+        first.append("<h3>확인할 숫자</h3><ul>" + "".join(
+            f"<li>{_e(item['text'])} <span class=\"small\">{_e(item['program'])} {_e(item['speaker'])}</span>{_time(item)}</li>"
+            for item in overview["numbers"]) + "</ul>")
+    if digest.get("notes"):
+        first.append('<p class="small">' + _e(" · ".join(digest["notes"])) + "</p>")
+    first.append("</section>")
+    pages = ["".join(first)]
+
+    picks_page = ['<section class="page broadcast picks"><h2>방송이 꼽은 유망 종목·업종</h2>',
+                  '<p class="small">출연자 의견입니다. 멀린이 고른 종목이 아닙니다.</p>']
+    if picks.get("today"):
+        picks_page.append("<h3>오늘 새로 나온 것</h3>")
+        for pick in picks["today"]:
+            flag = "" if pick.get("has_numbers") else ' <span class="flag">⚠ 근거 숫자 없음</span>'
+            kind = " (업종)" if pick.get("kind") == "sector" else ""
+            body = [f'<div class="bc-pick"><div class="pick-head"><b>{_e(pick["name"])}</b>{kind} · {_e(pick["tone"])}{flag}</div>',
+                    f'<div class="small">{_e(pick["program"])} · {_e(_who(pick))}{_time(pick)}</div><ul>',
+                    f"<li>말한 것: {_e(pick['claim'])}" + (f" (기간 {_e(pick['horizon'])})" if pick.get("horizon") else "") + "</li>"]
+            if pick.get("basis"):
+                body.append(f"<li>근거: {_e(pick['basis'])}</li>")
+            if pick.get("condition"):
+                body.append(f"<li>조건: {_e(pick['condition'])}</li>")
+            body.append("</ul>" + _check_box(pick.get("check") or {}) + "</div>")
+            picks_page.append("".join(body))
+    else:
+        picks_page.append("<p>오늘은 유망하다고 꼽은 종목·업종이 없었습니다.</p>")
+    if picks.get("repeated"):
+        rows = []
+        for item in picks["repeated"]:
+            move = f" · 첫 언급 뒤 {item['move_pct']:+.1f}%" if item.get("move_pct") is not None else ""
+            rows.append(f"<li><b>{_e(item['name'])}</b> {item['count']}회 · {len(item['programs'])}개 방송 "
+                        f"({_e(', '.join(item['programs']))}) · 처음 {_e(item['first'])}{_e(move)}</li>")
+        picks_page.append("<h3>여러 번 나온 것 (최근 2주)</h3><ul>" + "".join(rows) + "</ul>")
+    if picks.get("warnings"):
+        picks_page.append("<h3>조심하라고 한 것</h3><ul>" + "".join(
+            f"<li><b>{_e(item['name'])}</b> {_e(item['program'])}: {_e(item['claim'])}{_time(item)}</li>"
+            for item in picks["warnings"]) + "</ul>")
+    picks_page.append("</section>")
+    pages.append("".join(picks_page))
+
+    for program in digest.get("programs", []):
+        parts = [f'<section class="page broadcast program"><h2>{_e(program["program"])}</h2>',
+                 f'<p class="small">{_e(program["channel"])} · <a href="{html.escape(program["url"], quote=True)}">'
+                 f'{_e(program["title"])}</a> · {_e(program["published"][11:16])} 업로드</p>']
+        if program.get("clipped_minutes"):
+            parts.append(f'<p class="small">앞부분 {program["clipped_minutes"]}분만 분석</p>')
+        if program.get("speakers"):
+            cast = ", ".join(_who({"speaker": s["name"], "affiliation": s["affiliation"]}) for s in program["speakers"])
+            parts.append(f'<p class="small">출연: {_e(cast)}</p>')
+        if program.get("outlook"):
+            parts.append("<h3>시장 전망</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in program["outlook"]) + "</ul>")
+        for claim in program.get("claims", []):
+            rows = [f"<li>근거: {_e(claim['basis'])}</li>" if claim.get("basis") else "",
+                    f"<li>조건: {_e(claim['condition'])}</li>" if claim.get("condition") else "",
+                    f"<li>반대 의견: {_e(claim['counter'])}</li>" if claim.get("counter") else ""]
+            parts.append(f'<div class="claim"><b>{_e(_who(claim))}</b>: {_e(claim["claim"])}{_time(claim)}'
+                         f'<ul>{"".join(rows)}</ul></div>')
+        if program.get("charts"):
+            parts.append("<h3>화면 자료</h3><ul>" + "".join(f"<li>{_e(c['what'])}{_time(c)}</li>" for c in program["charts"]) + "</ul>")
+        if program.get("sectors"):
+            parts.append(f'<p class="small">다룬 업종·종목: {_e(", ".join(program["sectors"]))}</p>')
+        texts = list(program.get("outlook", [])) + [claim["claim"] for claim in program.get("claims", [])]
+        parts.append(terms.box(texts, all_terms) + "</section>")
+        pages.append("".join(parts))
+    return pages
+
+
+def _stock_broadcast_box(stock: Dict[str, Any]) -> str:
+    info = stock.get("broadcast") or {}
+    if info.get("status") != "ok":
+        return ""
+    mentions = info.get("mentions") or []
+    if not mentions:
+        return '<div class="bc-box"><h3>방송에서 나온 말</h3><p class="small">오늘 세 방송에서 언급 없음</p></div>'
+    rows = "".join(
+        f"<li>{_e(m['program'])} · {_e(_who(m))}: {_e(m['summary'] or m['stance'])}"
+        + (f" <span class=\"small\">근거: {_e(m['basis'])}</span>" if m.get("basis") else "") + _time(m) + "</li>"
+        for m in mentions[:4])
+    return f'<div class="bc-box"><h3>방송에서 나온 말</h3><p class="small">출연자 의견, 판정 밖</p><ul>{rows}</ul></div>'
+
+
 def _tracking_box(tracking: Dict[str, Any]) -> str:
     cards, untracked = tracking.get("cards") or [], tracking.get("untracked") or []
     missing = tracking.get("missing") or []
@@ -150,6 +278,7 @@ def _stock_page(stock: Dict[str, Any], terms: _Terms, all_terms: List[Term], lon
         body.append(_list([{"text": f"상승 측: {item['text']}"} for item in debate.get("bull", [])]
                           + [{"text": f"하락 측: {item['text']}"} for item in debate.get("bear", [])]))
     body.append(_tracking_box(stock.get("tracking") or {}))
+    body.append(_stock_broadcast_box(stock))
     status = " · ".join(f"{item['topic']} {item['status']}" for item in stock["data_status"])
     body.append(f'<p class="small">자료 상태: {_e(status)}</p>')
     texts = [item["text"] for key in ("changes", "hypotheses", "risks", "counterpoints", "invalidation")
@@ -214,6 +343,7 @@ def render_html(note: Dict[str, Any], css: str = "") -> str:
     news_page = _news_page(note, terms, all_terms)
     if news_page:
         pages.append(news_page)
+    pages += _broadcast_pages(note, terms, all_terms)
     pages += [_stock_page(stock, terms, all_terms, long_terms) for stock in note["stocks"]]
     pages += [_deep_page(item) for item in glossary.get("long", [])]
     pages.append(_sources_page(note))

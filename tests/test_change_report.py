@@ -620,18 +620,32 @@ def test_dry_run_writes_nothing_and_failed_send_is_reported(tmp_path):
     assert [record["type"] for record in records].count("verdict") == 1
 
 
-def test_broadcast_reference_is_attached_after_verdict_is_logged(tmp_path, monkeypatch):
+def test_broadcast_digest_is_attached_after_verdict_is_logged(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_reference(security):
-        seen["logged_first"] = [record["type"] for record in Store(tmp_path).iter_records()]
-        return "방송 A: 긍정 의견"
+    class FakeDesk:
+        def run(self, trade_date, now, securities, news=None):
+            seen["logged_first"] = [record["type"] for record in Store(tmp_path).iter_records()]
+            return {
+                "status": "ok", "date": trade_date.isoformat(), "notes": [],
+                "overview": {"common": ["반도체 주도"], "split": [], "numbers": []},
+                "holdings": {"KR:005930": [{"program": "방송 A", "speaker": "김", "affiliation": "", "stance": "긍정",
+                                            "summary": "긍정 의견", "basis": "", "time": "", "link": ""}]},
+                "picks": {"today": [], "repeated": [], "warnings": []},
+                "programs": [],
+            }
 
-    monkeypatch.setattr(runner, "broadcast_reference", fake_reference)
+    monkeypatch.setattr(runner, "build_broadcast_desk", lambda settings, llm, ledger: FakeDesk())
+    monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=False, gemini_api_key="k")
     llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
-    outcome = run_once(tmp_path, RecordingPost(), llm=llm)
+    outcome = run_once(tmp_path, RecordingPost(), llm=llm, settings=settings)
     assert seen["logged_first"] == ["verdict", "decision_lock"]
     assert "참고: 방송 의견" in outcome.messages[1] and "방송 A" in outcome.messages[1]
+    assert "오늘의 방송" in outcome.messages[-1] and "반도체 주도" in outcome.messages[-1]
+    assert outcome.note["broadcast"]["status"] == "ok"
+    assert outcome.note["stocks"][0]["broadcast"]["mentions"][0]["program"] == "방송 A"
     assert all("방송" not in call["user"] for call in llm.calls)
 
 

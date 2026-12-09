@@ -41,3 +41,14 @@ a { color: #2f5d8a; }
 .tracking h3 { margin: 0 0 .8mm; font-size: 8.6pt; color: #8a6d2f; }
 .tracking ul { margin: 0; padding-left: 4mm; }
 .tracking li.untracked { color: #666; }
+
+/* Broadcast pages (opinion, outside the verdict) */
+.bc-pick { margin: 2.2mm 0 3mm; padding-bottom: 2mm; border-bottom: 0.2mm solid #e5e5e5; }
+.bc-pick ul, .claim ul { margin: 0.8mm 0 0; }
+.flag { color: #b42318; font-size: 0.85em; }
+.ai-check { margin: 1.5mm 0 0 2mm; padding: 1.5mm 2.5mm; border-left: 0.8mm solid #444; background: #f6f6f4; }
+.ai-check ul { margin: 0.6mm 0 0; }
+.ai-check details { margin-top: 0.8mm; }
+.claim { margin: 1.6mm 0; }
+a.time { font-size: 0.85em; color: #555; text-decoration: none; }
+.bc-box { margin-top: 3mm; padding: 1.5mm 2.5mm; border: 0.2mm dashed #999; }

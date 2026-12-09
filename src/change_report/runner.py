@@ -12,7 +12,7 @@ from datetime import datetime, time
 from typing import Any, Dict, List, Optional
 
 from .analysis import ACTIVE, GAP, HOLD, StockAnalysis, StockAnalyzer, analysis_to_record, build_user_prompt, triage
-from .broadcast import broadcast_reference
+from .broadcast import build_desk as build_broadcast_desk, holding_text, render_messages as broadcast_messages
 from . import shadow_rules
 from .collector import EvidenceDeck, collect, fetch_original
 from .event_cards import add_correction_cards, add_financial_background
@@ -24,7 +24,7 @@ from .models import market_key
 from .prompts import BUCKET_PROBABILITY
 from .providers.base import RunContext
 from .scoring import HORIZONS, SCORING_EVENT, SCORING_VERSION
-from .report import render_header, render_stock
+from .report import _esc, render_header, render_stock
 from .settings import Settings
 from .store import Store
 from .telegram import TelegramSender
@@ -405,23 +405,32 @@ def run(
             "report_id": rid, "trade_date": trade_date.isoformat(), "hash": locked_hash, "locked_at": locked_at,
         })
 
-    # Broadcast opinions are attached only now, after the verdicts are fixed.
+    # News and broadcasts are read only now, after the verdicts are locked: they explain the market, they never judge.
+    news: Dict[str, Any] = {}
+    if settings.stocknote_enabled and settings.news_enabled and settings.news_max_articles:
+        desk = NewsDesk(load_registry(), llm, settings.analysis_model, ledger,
+                        max_articles=settings.news_max_articles, keywords=load_profiles().keywords_for(spec.securities))
+        since = datetime.combine(spec.previous_session(trade_date), time(15, 30), tzinfo=spec.tz)
+        news = desk.collect(since, now, [security.name for security in spec.securities])
+    broadcast: Dict[str, Any] = {}
+    if settings.gemini_api_key:
+        try:
+            broadcast = build_broadcast_desk(settings, llm, ledger).run(
+                trade_date, now, spec.securities, list(news.get("items", [])))
+        except Exception as exc:  # reference material only: never fail the report
+            logger.warning("Broadcast digest failed (ignored): %s", type(exc).__name__)
+            broadcast = {"status": "failed", "notes": ["방송 요약 실패(보고서는 그대로 보냄)"]}
+
     messages = [render_header(spec, deck, trade_date, now, analyses, ops_notes, common)]
     for analysis in analyses:
-        messages += render_stock(spec, deck, analysis, broadcast_reference(analysis.security))
+        messages += render_stock(spec, deck, analysis, holding_text(broadcast, analysis.security))
+    messages += broadcast_messages(broadcast, _esc)
 
     note: Dict[str, Any] = {}
     if settings.stocknote_enabled:
-        # News is read only now, after the verdicts are locked: it explains the market, it never judges.
-        news: Dict[str, Any] = {}
-        if settings.news_enabled and settings.news_max_articles:
-            desk = NewsDesk(load_registry(), llm, settings.analysis_model, ledger,
-                            max_articles=settings.news_max_articles, keywords=load_profiles().keywords_for(spec.securities))
-            since = datetime.combine(spec.previous_session(trade_date), time(15, 30), tzinfo=spec.tz)
-            news = desk.collect(since, now, [security.name for security in spec.securities])
         note = build_note(
             spec, deck, trade_date, now, analyses, report_key=report_key, locked_at=locked_at,
-            frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common, news=news,
+            frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common, news=news, broadcast=broadcast,
         )
 
     outcome = RunOutcome(

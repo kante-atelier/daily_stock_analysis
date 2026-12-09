@@ -7,8 +7,9 @@
     "FinanceDataReader": {"status": "허용", "use": "개인용 시세 값만(원문 재배포 없음)", "terms_url": "https://github.com/FinanceData/FinanceDataReader"},
     "yfinance": {"status": "허용", "use": "개인용 시세 값만(원문 재배포 없음)", "terms_url": "https://legal.yahoo.com/"},
     "YouTube(Gemini 요약)": {"status": "허용", "use": "방송 요약과 영상 링크·시각만, 판정에는 쓰지 않음", "terms_url": "https://www.youtube.com/t/terms"},
-    "언론사 RSS": {"status": "미확인", "use": "제목·링크를 사건 감지용으로만(언론사별 약관 확인 전 사용 안 함)", "terms_url": ""},
-    "빅카인즈": {"status": "미확인", "use": "기사 본문 인용은 저작권 구매 필요(FAQ). 개인 API 사용 여부 미확인", "terms_url": "https://www.bigkinds.or.kr/"},
+    "언론사 RSS": {"status": "미확인", "use": "언론사 자체 RSS의 기사 본문을 받아 AI가 요약(개인 비공개 이용, 요약+언론사 이름+원문 링크만 실음). 언론사마다 약관·robots 확인 뒤 이름별로 '허용' 항목을 따로 추가해야 받음", "terms_url": ""},
+    "빅카인즈": {"status": "금지", "use": "API 유료화(뉴스토어 견적 판매). 도입하지 않음", "terms_url": "https://www.bigkinds.or.kr/"},
+    "네이버 검색 API": {"status": "금지", "use": "약관상 결과 저장·가공 금지", "terms_url": "https://developers.naver.com/"},
     "구글 뉴스 RSS": {"status": "금지", "use": "약관상 자동 수집·복제 금지", "terms_url": "https://policies.google.com/terms"},
     "한국일보": {"status": "금지", "use": "AI 이용·대량 수집 금지 고지", "terms_url": ""}
   }

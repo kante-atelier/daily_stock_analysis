@@ -114,7 +114,7 @@ def _macro(usd: float, usd_change: float, ktb: float, ktb_change: float):
 
 _KEYS = (
     ("전일 대비 등락률", "chg"), ("최근 20거래일 수익률", "r20"), ("거래량(최근", "vol"), ("직전 거래일 종가", "prev"),
-    ("정규장 종가", "close"), ("새 공시", "ev"), ("환율 전일 대비", "usdchg"), ("원/달러 환율", "usd"),
+    ("정규장 종가", "close"), ("종가(KRX+NXT 통합)", "close"), ("새 공시", "ev"), ("환율 전일 대비", "usdchg"), ("원/달러 환율", "usd"),
     ("금리 전일 대비", "ktbchg"), ("국고채", "ktb"), ("기준금리", "base"),
 )
 

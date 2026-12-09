@@ -4,7 +4,7 @@
     "005930": {
       "name": "삼성전자",
       "keywords": ["삼성전자", "HBM", "파운드리", "D램", "DRAM", "낸드", "NAND", "메모리 가격", "반도체 수출"],
-      "customs": [{"hs": "854232", "flow": "export", "label": "메모리 반도체(HS 854232, HBM 포함)"}],
+      "customs": [{"hs": ["854232", "8473304060"], "flow": "export", "label": "메모리 반도체(HS 854232 + D램 모듈 8473304060, HBM 포함)"}],
       "kosis": [
         {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 제조업 생산지수", "unit": "INDEX"},
         {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T12", "label": "반도체 제조업 재고지수", "unit": "INDEX"}
@@ -16,7 +16,7 @@
     "000660": {
       "name": "SK하이닉스",
       "keywords": ["SK하이닉스", "하이닉스", "HBM", "D램", "DRAM", "낸드", "NAND", "AI 서버", "엔비디아"],
-      "customs": [{"hs": "854232", "flow": "export", "label": "메모리 반도체(HS 854232, HBM 포함)"}],
+      "customs": [{"hs": ["854232", "8473304060"], "flow": "export", "label": "메모리 반도체(HS 854232 + D램 모듈 8473304060, HBM 포함)"}],
       "kosis": [
         {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 제조업 생산지수", "unit": "INDEX"},
         {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T12", "label": "반도체 제조업 재고지수", "unit": "INDEX"}

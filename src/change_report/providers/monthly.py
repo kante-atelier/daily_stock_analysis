@@ -55,6 +55,12 @@ def _yymm(year: int, month: int) -> str:
     return f"{year:04d}{month:02d}"
 
 
+def _codes(item: Dict[str, Any]) -> List[str]:
+    """HS codes of a customs entry: "854232" or ["854232", "8473304060"]."""
+    raw = item.get("hs", "")
+    return [str(code).strip() for code in (raw if isinstance(raw, list) else [raw]) if str(code).strip()]
+
+
 def _float(value: Any) -> Optional[float]:
     try:
         return float(str(value).replace(",", "").strip())
@@ -84,8 +90,9 @@ class MonthlyStats:
         cards: List[EvidenceCard] = []
         problems: List[str] = []
         for item in items:
-            hs, label = str(item.get("hs", "")), item.get("label", "")
-            months = self._customs_months(hs, ctx.trade_date)
+            codes, label = _codes(item), item.get("label", "")
+            hs = "+".join(codes)
+            months = self._sum_codes(codes, ctx.trade_date)
             # Only finished months: the current month is never complete.
             current = f"{ctx.trade_date.year:04d}-{ctx.trade_date.month:02d}"
             months = [month for month in months if month[0] < current]
@@ -96,8 +103,24 @@ class MonthlyStats:
                 problems.append(f"{label or hs}: {self._failed.get(f'customs:{hs}', '값 없음')}")
         return cards, problems
 
+    def _sum_codes(self, codes: List[str], today: date) -> List[Month]:
+        """Several HS codes added up per month (e.g. memory chips + DRAM modules). Months missing in any code drop."""
+        series = [dict(self._customs_months(code, today)) for code in codes]
+        if not all(series):
+            if len(codes) > 1:
+                self._failed["customs:" + "+".join(codes)] = "; ".join(
+                    f"HS {code} {self._failed.get(f'customs:{code}', '값 없음')}" for code, rows in zip(codes, series) if not rows)
+            return []
+        shared = set(series[0]).intersection(*series[1:])
+        return sorted(((month, {name: sum(rows[month][name] for rows in series) for name in series[0][month]})
+                       for month in shared), reverse=True)
+
     def _customs_months(self, hs: str, today: date) -> List[Month]:
-        """Newest first. Two calls of 12 months each (the API allows one year per call)."""
+        """Newest first. Two calls of 12 months each (the API allows one year per call).
+
+        Codes longer than 6 digits are asked as their 6-digit parent and filtered, because the
+        portal answers 6-digit requests with 10-digit rows (a 10-digit request is untested).
+        """
         if hs in self._customs or f"customs:{hs}" in self._failed:
             return self._customs.get(hs, [])
         # month -> HS code -> fields. The portal may answer a 6-digit request with 10-digit sub-codes.
@@ -106,7 +129,8 @@ class MonthlyStats:
         for block in range(2):
             stop = _month_shift(end_year, end_month, -12 * block)
             start = _month_shift(*stop, -11)
-            params = {"serviceKey": self._customs_key, "strtYymm": _yymm(*start), "endYymm": _yymm(*stop), "hsSgn": hs}
+            params = {"serviceKey": self._customs_key, "strtYymm": _yymm(*start), "endYymm": _yymm(*stop),
+                      "hsSgn": hs[:6]}
             try:
                 response = self._get(CUSTOMS_URL, params=params, timeout=TIMEOUT)
                 if getattr(response, "status_code", 200) in (401, 403):
@@ -132,7 +156,7 @@ class MonthlyStats:
                     continue  # the total row ("총계") and anything else that is not a month
                 month = period.replace(".", "-")
                 row_code = (node.findtext("hsCode") or node.findtext("hsCd") or "").strip()
-                if row_code and not row_code.startswith(hs):
+                if (row_code or len(hs) > 6) and not row_code.startswith(hs):
                     continue  # another item
                 fields = {name: _float(node.findtext(name)) or 0.0 for name in ("expDlr", "expWgt", "impDlr", "impWgt")}
                 bucket = rows.setdefault(month, {}).setdefault(row_code or hs, {name: 0.0 for name in fields})
@@ -152,7 +176,8 @@ class MonthlyStats:
 
     def _trade_cards(self, item: Dict[str, Any], months: List[Month], security: Security,
                      ctx: RunContext) -> List[EvidenceCard]:
-        hs, label = str(item.get("hs")), item.get("label") or f"HS {item.get('hs')}"
+        hs = "+".join(_codes(item))
+        label = item.get("label") or f"HS {hs}"
         flow = "imp" if item.get("flow") == "import" else "exp"
         month, latest = months[0]
         word = "수입" if flow == "imp" else "수출"

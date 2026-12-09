@@ -278,7 +278,7 @@
     },
     "관세청 수출입실적": {
       "status": "허용",
-      "use": "품목별 월간 수출입(메모리 반도체 HS 854232 수출, 원유 HS 2709 수입 금액·중량으로 단가 계산, 군용 무기 HS 9301 수출). 특별 추적 상자 배경 자료만, 판정 규칙에는 안 씀. 공공데이터포털 무료 키(DATA_GO_KR_KEY). 주소 apis.data.go.kr/1220000/Itemtrade",
+      "use": "품목별 월간 수출입(메모리 반도체 HS 854232 + D램 모듈 HS 8473304060 수출, 원유 HS 2709 수입 금액·중량으로 단가 계산, 군용 무기 HS 9301 수출). 특별 추적 상자 배경 자료만, 판정 규칙에는 안 씀. 공공데이터포털 무료 키(DATA_GO_KR_KEY). 주소 apis.data.go.kr/1220000/Itemtrade",
       "fetch_allowed": "예",
       "llm_processing_allowed": "예",
       "external_transfer_allowed": "예",

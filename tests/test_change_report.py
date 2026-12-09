@@ -1878,6 +1878,7 @@ from src.change_report.providers.monthly import CUSTOMS_URL, KOSIS_URL, SEEN_KEY
 
 S_OIL = Security(market="KR", code="010950", name="S-Oil")
 MEMORY = {"hs": "854232", "flow": "export", "label": "메모리 반도체"}
+MEMORY_WITH_MODULES = {"hs": ["854232", "8473304060"], "flow": "export", "label": "메모리 반도체"}
 CRUDE = {"hs": "2709", "flow": "import", "label": "원유", "unit_price": True}
 SEMI_INDEX = {"org": "101", "tbl": "DT_1F02001", "obj": ["00", "C261"], "itm": "T10", "label": "반도체 생산지수"}
 
@@ -1963,6 +1964,23 @@ def test_customs_never_adds_a_code_and_its_own_sub_codes_twice():
     assert cards["sector:customs:854232:exp"].value == 100.0
 
 
+def test_memory_exports_add_dram_modules_from_the_six_digit_parent():
+    web = FakeMonthly(customs={
+        "854232": [("2026.10", "8542321010", 179.59e8, 1, 0, 0), ("2026.10", "8542329000", 163.67e8, 1, 0, 0),
+                   ("2025.10", "854232", 88.87e8, 1, 0, 0)],
+        # 847330 also holds CPUs, boards and cases: only the module line counts.
+        "847330": [("2026.10", "8473304060", 158.13e8, 1, 0, 0), ("2026.10", "8473301000", 99e8, 1, 0, 0),
+                   ("2025.10", "8473304060", 20.02e8, 1, 0, 0), ("2025.10", "8473309000", 50e8, 1, 0, 0)],
+    })
+    profiles = Profiles({"005930": StockProfile(code="005930", customs=[MEMORY_WITH_MODULES])})
+    result = SectorProvider(profiles, "", http_get=web, customs_key="k").fetch(Topic.SECTOR, SAMSUNG, make_ctx())
+    cards = {card.metric: card for card in result.cards}
+    total = cards["sector:customs:854232+8473304060:exp"]
+    assert round(total.value, 2) == 501.39 and total.as_of == "2026-10"
+    assert round(cards["sector:customs:854232+8473304060:exp_yoy"].value, 1) == 360.5
+    assert {params["hsSgn"] for url, params in web.calls if url == CUSTOMS_URL} == {"854232", "847330"}
+
+
 def test_monthly_crude_unit_price_sums_sub_codes():
     provider = SectorProvider(monthly_profiles(), "", http_get=FakeMonthly(**MONTHLY_WEB), customs_key="k")
     cards = {card.metric: card for card in provider.fetch(Topic.SECTOR, S_OIL, make_ctx()).cards}
@@ -2028,7 +2046,7 @@ def test_tracking_box_shows_month_release_date_and_new_flag():
 
 def test_profile_wires_monthly_sources_to_the_right_stocks():
     profiles = load_profiles()
-    assert profiles.get("005930").customs[0]["hs"] == "854232" and profiles.get("000660").kosis
+    assert profiles.get("005930").customs[0]["hs"] == ["854232", "8473304060"] and profiles.get("000660").kosis
     assert all(item.get("unit_price") for item in profiles.get("010950").customs)
     assert profiles.get("078930").customs and profiles.get("012450").kosis
     registry = load_registry()

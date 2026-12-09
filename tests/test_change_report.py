@@ -1604,6 +1604,28 @@ class FakeNotion:
             return FakeResponse(payload={"id": "up1", "status": "uploaded"})
         return FakeResponse(payload={"id": "page1"})
 
+    def patch(self, url, headers=None, json=None, timeout=None):
+        self.calls.append({"url": url, "json": json, "files": False, "headers": headers})
+        return FakeResponse(payload={}, status_code=500 if self.fail_append else 200)
+
+    fail_append = False
+
+
+def test_long_notion_note_is_appended_in_parts_not_cut(tmp_path):
+    note = note_for(tmp_path)
+    note["stocks"][0]["changes"] = [{"text": f"사실 {n}"} for n in range(200)]
+    http = FakeNotion()
+    assert NotionArchive("secret", "parent", http=http).save(note, None) == "page1"
+    parts = [call["json"]["children"] for call in http.calls]
+    assert len(parts) == 3 and all(len(part) <= 100 for part in parts)
+    texts = [block[block["type"]]["rich_text"][0]["text"]["content"] for part in parts for block in part]
+    assert [text for text in texts if text.startswith("사실 ")] == [f"사실 {n}" for n in range(200)]
+    assert note["disclaimer"] in texts and texts[-1].startswith("보고서 번호")
+    # A failed append keeps the page: creating it again would leave two pages for one day.
+    http = FakeNotion()
+    http.fail_append = True
+    assert NotionArchive("secret", "parent", http=http).save(note, None) == "page1" and len(http.calls) == 2
+
 
 def test_notion_page_gets_pdf_and_text_and_is_created_once(tmp_path, monkeypatch):
     fake_pdf(monkeypatch)

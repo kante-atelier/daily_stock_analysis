@@ -19,7 +19,7 @@ API = "https://api.notion.com/v1"
 NOTION_VERSION = "2026-03-11"
 TIMEOUT = 30
 MAX_TEXT = 1900  # rich text limit is 2000 characters per item
-MAX_BLOCKS = 90  # children limit is 100 per request
+BLOCKS_PER_REQUEST = 90  # children limit is 100 per request; longer notes are appended in parts
 MAX_PDF_BYTES = 5 * 1024 * 1024  # free-plan limit per uploaded file
 
 
@@ -49,7 +49,7 @@ def note_blocks(note: Dict[str, Any]) -> List[Dict[str, Any]]:
         blocks += [_block("bulleted_list_item", item["text"]) for item in stock["changes"]]
         blocks += [_block("bulleted_list_item", f"위험: {item['text']}") for item in stock["risks"]]
     blocks.append(_block("paragraph", note["disclaimer"]))
-    return blocks[:MAX_BLOCKS]
+    return blocks
 
 
 class NotionArchive:
@@ -117,7 +117,25 @@ class NotionArchive:
             f"{API}/pages", headers=self._headers(),
             json={"parent": {"page_id": self._parent},
                   "properties": {"title": {"title": _text(title)}},
-                  "children": children},
+                  "children": children[:BLOCKS_PER_REQUEST]},
             timeout=TIMEOUT,
         ), "page create")
-        return page.get("id") if page else None
+        if not page:
+            return None
+        for start in range(BLOCKS_PER_REQUEST, len(children), BLOCKS_PER_REQUEST):
+            if not self._append(page["id"], children[start:start + BLOCKS_PER_REQUEST]):
+                # The page exists and holds the full PDF: keep it rather than create a second one.
+                logger.error("Notion page %s is missing its text from block %d on", page["id"], start)
+                break
+        return page["id"]
+
+    def _append(self, page_id: str, children: List[Dict[str, Any]]) -> bool:
+        try:
+            response = self._http.patch(
+                f"{API}/blocks/{page_id}/children", headers=self._headers(), json={"children": children},
+                timeout=TIMEOUT,
+            )
+        except Exception as exc:
+            logger.error("Notion append failed: %s", type(exc).__name__)
+            return False
+        return self._ok(response, "append") is not None

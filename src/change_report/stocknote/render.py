@@ -65,7 +65,7 @@ def _summary_page(note: Dict[str, Any]) -> str:
     flipped = ", ".join(note["summary"]["flipped"]) or "없음"
     return (
         '<section class="page cover">'
-        f'<div class="brand">멀린 주식노트</div>'
+        f'<div class="brand">{_e(note.get("title") or "주식노트")}</div>'
         f'<h1>{_e(note["trade_date"])}({_e(note["weekday"])})</h1>'
         f'<p class="meta">{_e(note["session_label"])} · 정보 마감 {_e(note["cutoff"][11:16])} · {_e(note["report_id"])}</p>'
         f'<p class="note">{_e(note["session_note"])}</p>'
@@ -210,6 +210,6 @@ def render_html(note: Dict[str, Any], css: str = "") -> str:
     pages.append(_sources_page(note))
     return (
         "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\">"
-        f"<title>멀린 주식노트 {_e(note['trade_date'])}</title><style>{css}</style></head>"
+        f"<title>{_e(note.get('title') or '주식노트')} {_e(note['trade_date'])}</title><style>{css}</style></head>"
         f"<body>{''.join(pages)}</body></html>"
     )

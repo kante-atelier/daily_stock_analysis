@@ -26,9 +26,18 @@ from .lock import lock_hash
 from .sources import ALLOWED, is_allowed, load_registry, status_of
 from .tokens import stray_numbers
 
+SERIES_NAME = "주식노트"
+# Edition per market (owner's decision 2026-12-10): Korean evening edition, future US morning edition.
+EDITIONS = {"KR": "여의도 수첩", "US": "Wall Street Notes"}
 NOTE_SCHEMA = 1
 NOTE_KIND = "DAILY"
 NOTE_VERSION = 1
+
+
+def note_title(market: str) -> str:
+    """"주식노트 · 여의도 수첩" (series · edition); the series name alone for markets without an edition."""
+    edition = EDITIONS.get(market, "")
+    return f"{SERIES_NAME} · {edition}" if edition else SERIES_NAME
 
 
 def report_id(market: str, trade_date: date, kind: str = NOTE_KIND, version: int = NOTE_VERSION) -> str:
@@ -219,6 +228,7 @@ def build_note(
         "schema": NOTE_SCHEMA,
         "report_id": rid,
         "report_key": report_key,
+        "title": note_title(spec.code),
         "market": {"code": spec.code, "lines": _market_lines(spec, deck, registry),
                    "cards": [_card(card, registry) for card in market_cards]},
         "trade_date": trade_date.isoformat(),

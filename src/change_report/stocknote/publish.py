@@ -3,7 +3,7 @@
 
 Ledger (in run state, key ``stocknote``)::
 
-    {report_id: {"lock": hash, "pdf": "notes/<id>.pdf" | "", "telegram": sent_at | "",
+    {report_id: {"lock": hash, "pdf": "notes/<title> <date>.pdf" | "", "telegram": sent_at | "",
                  "notion": page_id | "", "notion_tries": n, "created": iso}}
 
 Telegram is tried once per run: if the PDF cannot go, the plain text report
@@ -59,15 +59,24 @@ def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool
         logger.error("Decision lock mismatch for %s; PDF skipped", rid)
         return files
     if pdf:
-        files.pdf_path = html_to_pdf(html_text, folder / f"{rid}.pdf")
+        files.pdf_path = html_to_pdf(html_text, folder / pdf_name(note))
         if files.pdf_path is None:
             files.problems.append("PDF를 만들지 못해 글 보고서로 보냄")
     return files
 
 
+def _title(note: Dict[str, Any]) -> str:
+    return note.get("title") or "주식노트"
+
+
+def pdf_name(note: Dict[str, Any]) -> str:
+    """File name the reader sees in Telegram and Notion, e.g. "주식노트 · 여의도 수첩 2026-12-10.pdf"."""
+    return f"{_title(note)} {note['trade_date']}.pdf"
+
+
 def caption(note: Dict[str, Any]) -> str:
     verdicts = " · ".join(f"{item['name']} {item['verdict']}" for item in note["summary"]["verdicts"])
-    return f"<b>🧙 멀린 주식노트 {note['trade_date']}({note['weekday']})</b>\n{verdicts}"
+    return f"<b>🧙 {_title(note)} {note['trade_date']}({note['weekday']})</b>\n{verdicts}"
 
 
 def record(state: Dict[str, Any], note: Dict[str, Any], files: NoteFiles, data_dir: Path, now: datetime) -> Dict[str, Any]:

@@ -100,7 +100,7 @@ class NotionArchive:
             return None
 
     def _save(self, note: Dict[str, Any], pdf_path: Optional[Path]) -> Optional[str]:
-        title = f"멀린 주식노트 {note['trade_date']}({note['weekday']})"
+        title = f"{note.get('title') or '주식노트'} {note['trade_date']}({note['weekday']})"
         children = []
         if pdf_path is not None and Path(pdf_path).exists() and Path(pdf_path).stat().st_size > MAX_PDF_BYTES:
             logger.warning("PDF is over the Notion free-plan file limit; saving text only")

@@ -1510,7 +1510,7 @@ def test_charts_are_computed_from_raw_rows():
 def test_render_html_shows_verdicts_terms_and_lock(tmp_path):
     note = note_for(tmp_path)
     page = render_html(note, css="")
-    assert "멀린 주식노트" in page and "삼성전자" in page and '<sup class="ref">E4</sup>' in page
+    assert "주식노트 · 여의도 수첩" in page and "삼성전자" in page and '<sup class="ref">E4</sup>' in page
     assert "용어 풀이" in page and "<b>종가</b>" in page and page.count("<b>종가</b>") == 1
     assert note["lock"]["hash"][:16] in page and "<script" not in page
 
@@ -1545,10 +1545,10 @@ def test_pdf_note_is_sent_once_with_a_short_summary(tmp_path, monkeypatch):
     assert outcome.status == "sent" and outcome.delivery_format == "pdf"
     assert len(post.payloads) == 1 and "오늘의 판정" in post.payloads[0]["text"]  # header only, no long text
     assert len(post.documents) == 1 and post.documents[0]["url_kind"] == "sendDocument"
-    assert post.documents[0]["name"] == "KR-2026-12-08-DAILY-V1.pdf" and "삼성전자 상승" in post.documents[0]["data"]["caption"]
+    assert post.documents[0]["name"] == "주식노트 · 여의도 수첩 2026-12-08.pdf" and "삼성전자 상승" in post.documents[0]["data"]["caption"] and "주식노트 · 여의도 수첩" in post.documents[0]["data"]["caption"]
     state = Store(tmp_path).load_state()
     entry = state["stocknote"]["KR-2026-12-08-DAILY-V1"]
-    assert entry["telegram"] and entry["pdf"] == "notes/KR-2026-12-08-DAILY-V1.pdf"
+    assert entry["telegram"] and entry["pdf"] == "notes/주식노트 · 여의도 수첩 2026-12-08.pdf"
     assert (tmp_path / "notes" / "KR-2026-12-08-DAILY-V1.json").exists()
     delivery = [record for record in Store(tmp_path).iter_records() if record["type"] == "delivery"][0]
     assert delivery["format"] == "pdf" and delivery["note_id"] == "KR-2026-12-08-DAILY-V1"

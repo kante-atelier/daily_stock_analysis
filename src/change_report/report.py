@@ -172,8 +172,8 @@ def render_header(
     flipped = [analysis.security.name for analysis in analyses if analysis.flipped]
     lines.append("판정이 바뀐 종목: " + (_esc(", ".join(flipped)) if flipped else "없음"))
     lines.append(
-        "<i>판정은 보고서 발송 뒤 처음 거래할 수 있는 시가부터 5거래일·20거래일 동안 종목 수익률이 "
-        "시장 지수보다 높을지를 봅니다. 보류는 채점하지 않습니다.</i>"
+        "<i>판정은 보고서 발송 뒤 처음 거래할 수 있는 시가부터 5거래일·20거래일째 종가까지 종목 주가 수익률이 "
+        "시장 지수(가격지수) 수익률보다 높을지를 봅니다. 배당은 넣지 않으며, 보류는 채점하지 않습니다.</i>"
     )
     if common_risk:
         if common_risk.get("status") == "done":

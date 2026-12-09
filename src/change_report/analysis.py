@@ -192,6 +192,8 @@ def card_table(cards: List[EvidenceCard]) -> str:
             flags.append("중요")
         if card.metric.startswith("extract:"):
             flags.append("허비서 추출")
+        if card.metric.startswith("fin:") and "배경" in card.note:
+            flags.append("배경 자료(오늘의 변화 아님)")
         lines.append(
             f"{card.card_id} | {card.label} | {format_value(card)} | 기준 {card.as_of}"
             f" | 출처 {card.source} | 방향: {_DIRECTION_KO[card_direction(card)]}"

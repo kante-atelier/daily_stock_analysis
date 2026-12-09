@@ -11,8 +11,10 @@ import pandas as pd
 import pytest
 
 from src.change_report import llm as src_llm
-from src.change_report import markets, prompts, runner
-from src.change_report.analysis import StockAnalyzer, triage
+from src.change_report import markets, prompts, runner, shadow_rules
+from src.change_report.analysis import StockAnalyzer, build_user_prompt, triage
+from src.change_report.event_cards import add_correction_cards, add_financial_background
+from src.change_report.scoring import SCORING_EVENT, SCORING_VERSION, score_window, window_return
 from src.change_report.hermes import momentum_baseline, verify_candidate
 from src.change_report.joker import JokerBudget
 from src.change_report.collector import collect
@@ -1194,3 +1196,206 @@ def test_hermes_down_is_noted_and_report_still_goes_out(tmp_path):
 def test_momentum_baseline_is_a_rule_only_verdict():
     assert momentum_baseline(5.0, 1.0)["verdict"] == "상승" and momentum_baseline(-2.0, 1.0)["verdict"] == "하락"
     assert momentum_baseline(None, 1.0)["status"] == "not_run"
+
+
+# -- scoring windows ---------------------------------------------------------------------
+def ohlc(closes, end="2026-12-08", opens=None):
+    days = pd.bdate_range(end=end, periods=len(closes))
+    opens = opens or closes
+    return pd.DataFrame(
+        {"Open": opens, "High": [value + 1.5 for value in closes], "Low": [value - 1.5 for value in closes],
+         "Close": closes},
+        index=days,
+    )
+
+
+def test_scoring_uses_one_window_function_for_stock_and_index():
+    assert (SCORING_VERSION, SCORING_EVENT) == (2, "stock price return > KOSPI price index return")
+    start = date(2026, 12, 9)
+    days = pd.bdate_range(start="2026-12-09", periods=20)
+    stock = pd.DataFrame({"Open": [100.0] * 20, "Close": [100.0] * 4 + [110.0] + [100.0] * 14 + [120.0]}, index=days)
+    index = pd.DataFrame({"Open": [50.0] * 20, "Close": [50.0] * 4 + [51.0] + [50.0] * 14 + [65.0]}, index=days)
+    # Open of the first session after delivery -> close of the 5th / 20th session, for both series.
+    assert window_return(stock, start, 5) == pytest.approx(10.0) and window_return(index, start, 5) == pytest.approx(2.0)
+    five = score_window(stock, index, start, 5, ex_dividend_dates=[date(2026, 12, 29)])
+    assert (five["status"], five["end_session"], five["beat_index"]) == ("scored", "2026-12-15", True)
+    assert five["excess_pct_point"] == pytest.approx(8.0) and five["ex_dividend_in_window"] is False
+    twenty = score_window(stock, index, start, 20, ex_dividend_dates=[date(2026, 12, 29)])
+    assert twenty["beat_index"] is False and twenty["ex_dividend_in_window"] is True
+    # Not enough sessions yet, a missing start session, or windows that do not line up: no score.
+    assert score_window(stock.iloc[:4], index, start, 5)["status"] == "missing"
+    assert window_return(stock.iloc[1:], start, 5) is None
+    assert score_window(stock.drop(days[2]), index, start, 5)["status"] == "missing"
+
+
+# -- shadow rules --------------------------------------------------------------------------
+CHOPPY = [100.0 + (1 if index % 2 else -1) for index in range(57)]
+
+
+def test_shadow_rules_states_and_missing_data():
+    policy = shadow_rules.load_policy()
+    entered = shadow_rules.evaluate(ohlc(CHOPPY + [99.0, 99.0, 94.0]), TRADE_DATE, policy)["rsi_reversal_5d"]
+    assert entered["state"] == "fired" and entered["values"]["rsi"] < 30 and entered["values"]["adx"] < 20
+    assert (entered["primary_horizon"], entered["secondary_horizon"]) == (5, 20)
+    assert entered["rule_version"].startswith("rsi_reversal_5d/v1/attempt1:") and "rsi_below=30" in entered["rule_version"]
+    # Already inside the zone yesterday: not a first entry.
+    stayed = shadow_rules.evaluate(ohlc(CHOPPY + [99.0, 94.0, 93.0]), TRADE_DATE, policy)["rsi_reversal_5d"]
+    assert stayed["state"] == "not_fired"
+
+    breakout = shadow_rules.evaluate(ohlc(CHOPPY + [101.0, 101.0, 104.0]), TRADE_DATE, policy)
+    assert breakout["donchian_breakout_20d"]["state"] == "fired"
+    assert breakout["donchian_breakout_20d"]["values"]["prior_high"] == 102.5  # today's own high is not in the channel
+    # A second new high in a row belongs to the same event.
+    second = shadow_rules.evaluate(ohlc(CHOPPY + [101.0, 104.0, 107.0]), TRADE_DATE, policy)
+    assert second["donchian_breakout_20d"]["state"] == "not_fired"
+
+    # Gaps are never filled in: an empty or zero price anywhere in the window means "missing".
+    frame = ohlc(CHOPPY + [101.0, 101.0, 104.0])
+    for column, value in (("High", float("nan")), ("Open", 0.0)):
+        broken = frame.copy()
+        broken.iloc[30, broken.columns.get_loc(column)] = value
+        assert {r["state"] for r in shadow_rules.evaluate(broken, TRADE_DATE, policy).values()} == {"missing"}
+    for bad in (None, frame.iloc[:-1], frame.iloc[10:], frame.drop(columns=["Low"])):
+        assert {r["state"] for r in shadow_rules.evaluate(bad, TRADE_DATE, policy).values()} == {"missing"}
+
+
+def test_virtual_merlin_copies_the_real_verdict_unless_the_rule_fired():
+    policy = shadow_rules.load_policy()
+    neutral = {"verdict": "중립", "confidence": "보통", "outlook_5d": "비슷함", "outlook_20d": "비슷함"}
+    quiet = shadow_rules.evaluate(ohlc(CHOPPY + [99.0, 101.0, 99.0]), TRADE_DATE, policy)
+    copies = shadow_rules.virtual_policies(neutral, quiet, policy)
+    actual = {"verdict": "중립", "outlook_5d": "비슷함", "outlook_20d": "비슷함"}
+    assert copies["actual_merlin"] == actual
+    for name in shadow_rules.RULE_NAMES:
+        copy = copies[f"merlin_plus_{name}"]
+        assert {key: copy[key] for key in actual} == actual and copy["policy_diverged"] is False
+    fired = shadow_rules.evaluate(ohlc(CHOPPY + [101.0, 101.0, 104.0]), TRADE_DATE, policy)
+    diverged = shadow_rules.virtual_policies(neutral, fired, policy)["merlin_plus_donchian_breakout_20d"]
+    assert (diverged["verdict"], diverged["outlook_20d"], diverged["policy_diverged"]) == ("상승", "높음", True)
+    # The candidate never overrides a verdict that already has a direction, or a hold.
+    down = {"verdict": "하락", "outlook_5d": "낮음", "outlook_20d": "낮음"}
+    assert shadow_rules.virtual_policies(down, fired, policy)["merlin_plus_donchian_breakout_20d"]["policy_diverged"] is False
+
+
+def test_shadow_results_stay_out_of_prompts_and_telegram(tmp_path):
+    def price_with_rows(topic, security, ctx):
+        result = price_answer(4.0)(topic, security, ctx)
+        ctx.state.setdefault("_frames", {})[security.key] = ohlc(CHOPPY + [101.0, 101.0, 104.0])
+        return result
+
+    spec = filing_spec()
+    spec.providers[0]._answers[Topic.PRICE] = price_with_rows
+    llm = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())})
+    joker = ScriptedLLM({"joker_audit": {"outlook_5d": "비슷함", "outlook_20d": "비슷함", "key_cards": []}})
+    hermes = ScriptedLLM(
+        {"hermes_extract": {"candidates": []}, "hermes_shadow": {"outlook_5d": "비슷함", "outlook_20d": "비슷함", "key_cards": []}}
+    )
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42")
+    post = RecordingPost()
+    outcome = run_once(tmp_path, post, settings=settings, spec=spec, llm=llm, joker_llm=joker, hermes_llm=hermes)
+    record = next(Store(tmp_path).iter_records())
+    assert record["shadow_rules"]["donchian_breakout_20d"]["state"] == "fired"
+    assert record["policies"]["merlin_plus_donchian_breakout_20d"]["policy_diverged"] is True
+    assert record["policies"]["actual_merlin"]["verdict"] == record["sent_verdict"]["verdict"] == "중립"
+    assert record["weights"]["donchian_breakout_20d"] == 0 and record["weights"]["rsi_reversal_5d"] == 0
+    assert record["scoring"]["scoring_version"] == 2 and "price" in record["scoring"]["event"]
+    assert outcome.analyses[0].verdict == "중립" and outcome.analyses[0].triggers == [
+        "새 공시·경보", "큰 가격 움직임", "유효한 판정 없음",  # the breakout itself is not a trigger
+    ]
+    seen = [call["user"] for client in (llm, joker, hermes) for call in client.calls]
+    seen += [payload["text"] for payload in post.payloads]
+    assert llm.calls and joker.calls and hermes.calls
+    for text in seen:
+        lowered = text.lower()
+        assert not any(word in lowered for word in ("rsi", "adx", "donchian", "돈치안", "그림자", "shadow", "merlin_plus"))
+    # The raw rows are scratch data and never reach the saved state.
+    assert "_frames" not in json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+
+# -- explanation cards -----------------------------------------------------------------------
+def test_correction_filing_is_linked_and_its_before_after_part_becomes_a_card():
+    original = "정정신고(보고) 1. 정정대상 공시서류 2. 정정사유 : 금액 변경 3. 정정사항 항목 계약금액 정정전 1,000 정정후 1,500"
+
+    def filings(topic, security, ctx):
+        common = dict(
+            security=security.key, topic=topic.value, unit="EVENT", kind="event", as_of=ctx.trade_date.isoformat(),
+            source="filings", published_at=ctx.trade_date.isoformat(), published_precision="date", important=True,
+        )
+        first = EvidenceCard(metric="disclosure:1", label="삼성전자 공시(공급계약)", text="공급계약체결", doc_id="1", **common)
+        fix = EvidenceCard(
+            metric="disclosure:2", label="삼성전자 공시(공급계약) 정정", text="[기재정정]공급계약체결", doc_id="2",
+            revision_of="1", **common,
+        )
+        return FetchResult(topic=topic.value, status=DataStatus.OK, provider="filings", cards=[first, fix])
+
+    spec = filing_spec(original)
+    spec.providers[0]._answers[Topic.DISCLOSURE] = filings
+    deck = collect(spec, make_ctx())
+    add_correction_cards(spec, deck)
+    extra = [card for card in deck.for_owner("KR:005930") if card.metric.startswith("correction:")]
+    assert len(extra) == 1 and (extra[0].doc_id, extra[0].revision_of) == ("2", "1")
+    assert extra[0].text.startswith("정정사항 항목 계약금액 정정전 1,000 정정후 1,500")
+    assert "정정(원 공시 1)" in build_user_prompt(spec, deck, spec.securities[0], TRADE_DATE)
+
+
+def test_periodic_report_makes_same_basis_financial_cards_then_background(tmp_path):
+    rows = [
+        {"sj_div": "CIS", "account_id": "ifrs-full_Revenue", "account_nm": "매출액", "thstrm_amount": "300",
+         "thstrm_add_amount": "900", "frmtrm_q_amount": "250", "frmtrm_add_amount": "600"},
+        # Only the quarter pair is complete here: it must not be mixed with a cumulative figure.
+        {"sj_div": "CIS", "account_id": "dart_OperatingIncomeLoss", "account_nm": "영업이익", "thstrm_amount": "30",
+         "thstrm_add_amount": "", "frmtrm_q_amount": "20", "frmtrm_add_amount": "55"},
+        {"sj_div": "CF", "account_id": "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+         "account_nm": "영업활동현금흐름", "thstrm_amount": "-", "frmtrm_q_amount": "40"},
+    ]
+    calls = []
+
+    def http_get(url, params=None, timeout=None):
+        calls.append((url.rsplit("/", 1)[-1], params.get("reprt_code"), params.get("fs_div")))
+        return FakeResponse(payload={"status": "000", "list": rows})
+
+    provider = DartProvider("key", http_get=http_get)
+    report = EvidenceCard(
+        security="KR:005930", topic="disclosure", metric="disclosure:9", label="삼성전자 공시(정기보고서)", unit="EVENT",
+        kind="event", text="분기보고서 (2026.09)", as_of="2026-12-08", source="OpenDART", doc_id="9", category="정기보고서",
+    )
+    state = {"dart_corp_codes": {"005930": "00126380"}}
+    cards = {card.metric: card for card in provider.financial_cards(SAMSUNG, report, state)}
+    assert calls == [("fnlttSinglAcntAll.json", "11014", "CFS")]
+    assert cards["fin:revenue"].value == 900.0 and cards["fin:revenue_prior"].value == 600.0
+    assert cards["fin:revenue"].label == "삼성전자 매출액(연결·누적)" and cards["fin:revenue_yoy"].value == pytest.approx(50.0)
+    assert cards["fin:operating_income"].label == "삼성전자 영업이익(연결·분기)" and cards["fin:operating_income"].value == 30.0
+    assert not any(metric.startswith("fin:operating_cash_flow") for metric in cards)  # incomplete pair: no card
+
+    # Day one the cards are new; from the next day they come back as background and trigger nothing.
+    class Reports(StaticProvider):
+        def financial_cards(self, security, parent, run_state):
+            return provider.financial_cards(SAMSUNG, parent, state)
+
+    def run_day(day_state, with_report):
+        def disclosure(topic, security, ctx):
+            if not with_report:
+                return no_event(topic, security, ctx)
+            card = EvidenceCard(**{**report.to_dict(), "source": "reports"})
+            return FetchResult(topic=topic.value, status=DataStatus.OK, provider="reports", cards=[card])
+
+        spec = fake_spec(change_pct=1.0)
+        spec.providers = [Reports("reports", {
+            Topic.PRICE: price_answer(1.0), Topic.INDEX: price_answer(1.0), Topic.DISCLOSURE: disclosure,
+            Topic.MARKET_ALERT: no_event,
+        })]
+        deck = collect(spec, make_ctx(day_state))
+        add_financial_background(spec, deck, day_state)
+        return spec, deck
+
+    day_state = {}
+    spec, deck = run_day(day_state, with_report=True)
+    table = build_user_prompt(spec, deck, spec.securities[0], TRADE_DATE)
+    assert "삼성전자 매출액(연결·누적) | 900원" in table and "배경 자료" not in table
+    yoy = next(card for card in deck.for_owner("KR:005930") if card.metric == "fin:revenue_yoy")
+    assert all(name.startswith("E") for name in yoy.inputs)
+    spec, deck = run_day(day_state, with_report=False)
+    table = build_user_prompt(spec, deck, spec.securities[0], TRADE_DATE)
+    assert "삼성전자 매출액(연결·누적) | 900원" in table and "배경 자료(오늘의 변화 아님)" in table
+    issue = {"expires_on": "2027-01-08"}
+    assert triage(Settings(), deck, spec.securities[0], TRADE_DATE, issue).level == "quiet"

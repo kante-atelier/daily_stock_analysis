@@ -23,6 +23,7 @@ OhlcvReader = Callable[[str, str, str], pd.DataFrame]
 MIN_VOLUME_HISTORY = 20
 MOMENTUM_SESSIONS = 20
 KOSPI = ("KS11", "코스피")
+HISTORY_DAYS = 200  # calendar days: enough sessions for the 60-session shadow-rule window
 
 
 def _fdr_reader(symbol: str, start: str, end: str) -> pd.DataFrame:
@@ -64,14 +65,18 @@ class _PriceProvider(Provider):
         else:
             return self._result(topic, DataStatus.UNSUPPORTED)
 
-        start = (ctx.trade_date - timedelta(days=90)).isoformat()
+        start = (ctx.trade_date - timedelta(days=HISTORY_DAYS)).isoformat()
         end = ctx.trade_date.isoformat()
         try:
             frame = self._reader(symbol, start, end)
         except Exception as exc:  # network / upstream layout change
             logger.warning("Price fetch failed for %s via %s: %s", topic.value, self.name, type(exc).__name__)
             return self._result(topic, DataStatus.FETCH_FAILED, detail=type(exc).__name__)
-        return self._build(topic, frame, name, owner, unit, ctx)
+        result = self._build(topic, frame, name, owner, unit, ctx)
+        if result.status == DataStatus.OK:
+            # Raw rows for code-only calculations (shadow rules). Keys starting with "_" are never saved.
+            ctx.state.setdefault("_frames", {})[owner] = frame
+        return result
 
     def _build(self, topic, frame, name, owner, unit, ctx: RunContext) -> FetchResult:
         if frame is None or len(frame) == 0 or "Close" not in frame.columns:

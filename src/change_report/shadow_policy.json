@@ -1,0 +1,28 @@
+{
+  "start_date": "2026-12-09",
+  "window_sessions": 60,
+  "rules": {
+    "rsi_reversal_5d": {
+      "version": 1,
+      "attempt": 1,
+      "rsi_period": 6,
+      "rsi_below": 30,
+      "adx_period": 14,
+      "adx_below": 20,
+      "primary_horizon": 5,
+      "secondary_horizon": 20
+    },
+    "donchian_breakout_20d": {
+      "version": 1,
+      "attempt": 1,
+      "lookback": 20,
+      "primary_horizon": 20,
+      "secondary_horizon": 5
+    }
+  },
+  "virtual_policy": {
+    "version": 1,
+    "from_outlook": "비슷함",
+    "to_outlook": "높음"
+  }
+}

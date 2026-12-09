@@ -49,6 +49,43 @@ _CATEGORIES: Tuple[Tuple[str, Tuple[str, ...], bool], ...] = (
 
 HttpGet = Callable[..., Any]
 
+# Periodic report title "(YYYY.MM)" -> OpenDART report code.
+_REPORT_CODES = {"03": "11013", "06": "11012", "09": "11014", "12": "11011"}
+_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
+# (metric, label, statement divisions, account ids, account names)
+_ACCOUNTS = (
+    ("revenue", "매출액", ("IS", "CIS"), ("ifrs-full_Revenue",), ("매출액", "수익(매출액)", "영업수익")),
+    ("operating_income", "영업이익", ("IS", "CIS"), ("dart_OperatingIncomeLoss",), ("영업이익", "영업이익(손실)")),
+    (
+        "operating_cash_flow", "영업활동 현금흐름", ("CF",),
+        ("ifrs-full_CashFlowsFromUsedInOperatingActivities",), ("영업활동현금흐름", "영업활동으로인한현금흐름"),
+    ),
+)
+
+
+def _amount(row: Dict[str, Any], field: str) -> Optional[float]:
+    text = str(row.get(field) or "").replace(",", "").strip()
+    try:
+        return float(text) if text and text != "-" else None
+    except ValueError:
+        return None
+
+
+def _same_basis_pair(row: Dict[str, Any], annual: bool, cash_flow: bool) -> Optional[Tuple[float, float, str]]:
+    """(this period, same period a year ago, basis). Fields of different bases are never mixed."""
+    if annual:
+        pairs = (("thstrm_amount", "frmtrm_amount", "연간"),)
+    elif cash_flow:
+        # Cash flow statements of interim reports are cumulative only.
+        pairs = (("thstrm_amount", "frmtrm_q_amount", "누적"), ("thstrm_amount", "frmtrm_amount", "누적"))
+    else:
+        pairs = (("thstrm_add_amount", "frmtrm_add_amount", "누적"), ("thstrm_amount", "frmtrm_q_amount", "분기"))
+    for current_field, prior_field, basis in pairs:
+        current, prior = _amount(row, current_field), _amount(row, prior_field)
+        if current is not None and prior is not None:
+            return current, prior, basis
+    return None
+
 
 def classify(title: str) -> Tuple[str, bool, str]:
     """Return (category, important, stage) for a filing title."""
@@ -113,6 +150,70 @@ class DartProvider(Provider):
             texts.append(html.unescape(re.sub(r"<[^>]+>", " ", body)))
         text = re.sub(r"[ \t\r\f\v]+", " ", "\n".join(texts))
         return re.sub(r"\n\s*\n+", "\n", text).strip() or None
+
+    # -- financial background ---------------------------------------------------
+    def financial_cards(self, security: Security, report: EvidenceCard, state: Dict[str, Any]) -> List[EvidenceCard]:
+        """Revenue, operating income and operating cash flow of a periodic report vs a year ago."""
+        match = _PERIOD_RE.search(report.text)
+        corp_code = state.get("dart_corp_codes", {}).get(security.code, "")
+        if not self._key or not match or match.group(2) not in _REPORT_CODES or not corp_code:
+            return []
+        code = _REPORT_CODES[match.group(2)]
+        rows: List[Dict[str, Any]] = []
+        scope = ""
+        for fs_div, scope in (("CFS", "연결"), ("OFS", "별도")):
+            params = {
+                "crtfc_key": self._key, "corp_code": corp_code, "bsns_year": match.group(1), "reprt_code": code,
+                "fs_div": fs_div,
+            }
+            try:
+                response = self._get(f"{API_BASE}/fnlttSinglAcntAll.json", params=params, timeout=TIMEOUT)
+                response.raise_for_status()
+                payload = response.json()
+            except Exception as exc:
+                logger.warning("DART financial statement fetch failed: %s", type(exc).__name__)
+                return []
+            if str(payload.get("status")) == "000" and payload.get("list"):
+                rows = payload["list"]
+                break
+        cards: List[EvidenceCard] = []
+        for metric, label, divisions, ids, names in _ACCOUNTS:
+            row = next(
+                (
+                    item for item in rows
+                    if item.get("sj_div") in divisions
+                    and (item.get("account_id") in ids or str(item.get("account_nm", "")).replace(" ", "") in names)
+                ),
+                None,
+            )
+            pair = _same_basis_pair(row, code == "11011", metric == "operating_cash_flow") if row else None
+            if pair is None:
+                continue
+            current, prior, basis = pair
+            common = dict(
+                security=security.key, topic=report.topic, as_of=report.as_of, published_at=report.published_at,
+                published_precision=report.published_precision, collected_at=report.collected_at, source=self.name,
+                source_url=report.source_url, doc_id=report.doc_id, category="재무 배경",
+                period=f"{match.group(1)}.{match.group(2)} {scope}·{basis}",
+            )
+            head = f"{security.name} {label}({scope}·{basis})"
+            cards.append(EvidenceCard(metric=f"fin:{metric}", label=head, value=current, unit="KRW", **common))
+            cards.append(
+                EvidenceCard(
+                    metric=f"fin:{metric}_prior", label=f"{head} 전년 같은 기간", value=prior, unit="KRW",
+                    is_new=False, **common,
+                )
+            )
+            if prior > 0:
+                cards.append(
+                    EvidenceCard(
+                        metric=f"fin:{metric}_yoy", label=f"{head} 전년 같은 기간 대비", unit="PCT", signed=True,
+                        value=(current / prior - 1.0) * 100.0, kind="derived",
+                        formula="(이번 기간 ÷ 전년 같은 기간 − 1) × 100",
+                        inputs=[f"fin:{metric}", f"fin:{metric}_prior"], **common,
+                    )
+                )
+        return cards
 
     # -- corp code -----------------------------------------------------------
     def _corp_code(self, stock_code: str, ctx: RunContext) -> str:

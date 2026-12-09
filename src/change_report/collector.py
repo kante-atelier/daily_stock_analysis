@@ -37,9 +37,13 @@ class EvidenceDeck:
 
     def add_cards(self, cards: List[EvidenceCard]) -> None:
         """Extra cards found after collection (verified extraction results)."""
+        metric_to_id: Dict[str, str] = {}
         for card in cards:
             card.card_id = f"E{len(self.cards) + 1}"
             self.cards[card.card_id] = card
+            metric_to_id[card.metric] = card.card_id
+        for card in cards:
+            card.inputs = [metric_to_id.get(name, name) for name in card.inputs]
 
     def for_owner(self, owner: str) -> List[EvidenceCard]:
         return [card for card in self.cards.values() if card.security == owner]

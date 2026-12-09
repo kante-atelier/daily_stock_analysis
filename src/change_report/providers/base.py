@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from ..models import DataStatus, EvidenceCard, FetchResult, Security, Topic
 
@@ -56,6 +56,10 @@ class Provider:
     def original_text(self, card: EvidenceCard) -> Optional[str]:
         """Full original document behind an event card, or None when there is none."""
         return None
+
+    def financial_cards(self, security: Security, report: EvidenceCard, state: Dict[str, Any]) -> List[EvidenceCard]:
+        """Figures of a periodic report on one comparison basis, or [] when unavailable."""
+        return []
 
     def _result(self, topic: Topic, status: DataStatus, cards=None, detail: str = "") -> FetchResult:
         return FetchResult(

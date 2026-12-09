@@ -12,7 +12,9 @@ from typing import Any, Dict, List, Optional
 
 from .analysis import ACTIVE, GAP, HOLD, StockAnalysis, StockAnalyzer, analysis_to_record, build_user_prompt, triage
 from .broadcast import broadcast_reference
+from . import shadow_rules
 from .collector import EvidenceDeck, collect, fetch_original
+from .event_cards import add_correction_cards, add_financial_background
 from .hermes import MAX_DOCS_PER_STOCK, HermesDesk, momentum_baseline
 from .joker import AUDIT, COMMON_RISK, JokerBudget, JokerDesk, week_key
 from .llm import ApiBudget, LLMClient, UsageLedger, build_claude, build_hermes, build_joker, parse_prices
@@ -20,6 +22,7 @@ from .markets import MarketSpec, build_market
 from .models import market_key
 from .prompts import BUCKET_PROBABILITY
 from .providers.base import RunContext
+from .scoring import HORIZONS, SCORING_EVENT, SCORING_VERSION
 from .report import render_header, render_stock
 from .settings import Settings
 from .store import Store
@@ -33,7 +36,10 @@ SCHEMA_VERSION = 2
 SESSION_SETTLE = time(15, 45)
 LATE_NOTICE = "⏰ <b>지연 발송</b>: 앞서 보내지 못해 보관해 둔 보고서입니다."
 # Fixed weights: only Claude's rule-checked verdict counts. Never tuned automatically.
-VERDICT_WEIGHTS = {"claude": 1, "joker": 0, "glm_shadow": 0, "momentum_rule": 0, "broadcast": 0}
+VERDICT_WEIGHTS = {
+    "claude": 1, "joker": 0, "glm_shadow": 0, "momentum_rule": 0, "broadcast": 0,
+    **{name: 0 for name in shadow_rules.RULE_NAMES},
+}
 
 
 @dataclass
@@ -164,6 +170,8 @@ def run(
         state=state,
     )
     deck = collect(spec, ctx)
+    add_correction_cards(spec, deck)
+    add_financial_background(spec, deck, state)
 
     ledger = UsageLedger()
     budget = ApiBudget(
@@ -222,6 +230,14 @@ def run(
             "momentum_20d": momentum_baseline(_metric(deck, security.key, "return_20d"), index_return),
             "glm_shadow": hermes.shadow_verdict(security, build_user_prompt(spec, deck, security, trade_date)),
         }
+    # Shadow rules: computed by code from raw rows and written to the log only.
+    # They are evaluated after every prompt has been built and are never rendered.
+    shadow_policy = shadow_rules.load_policy()
+    frames: Dict[str, Any] = state.get("_frames", {})
+    shadows = {
+        security.key: shadow_rules.evaluate(frames.get(security.key), trade_date, shadow_policy)
+        for security in spec.securities
+    }
     if use_ai and settings.hermes_enabled and hermes.down:
         ops_notes.append(f"허비서 미실행({hermes.down}): 그림자 판정·본문 값 추출을 건너뜀. 판정에는 영향 없음")
 
@@ -263,6 +279,14 @@ def run(
                 for topic, result in deck.results.get(key, {}).items()
             }
             scored = analysis.verdict != HOLD
+            sent_verdict = {
+                "verdict": analysis.verdict,
+                "confidence": analysis.confidence,
+                "outlook_5d": analysis.outlook_5d,
+                "outlook_20d": analysis.outlook_20d,
+                "probability_5d": BUCKET_PROBABILITY.get(analysis.outlook_5d),
+                "probability_20d": BUCKET_PROBABILITY.get(analysis.outlook_20d),
+            }
             store.append(
                 trade_date.isoformat(),
                 {
@@ -285,25 +309,22 @@ def run(
                         "carried_over": analysis.carried_over,
                     },
                     "scoring": {
-                        "event": "stock total return > index total return",
-                        "start": "first tradable open after delivery",
+                        "scoring_version": SCORING_VERSION,
+                        "event": SCORING_EVENT,
+                        "start": "open of the first session after delivery, stock and index alike",
+                        "end": "close of the Nth session counted from that session",
                         "start_session": scoring_start,
-                        "horizons_sessions": [5, 20],
+                        "horizons_sessions": list(HORIZONS),
                         "scored": scored,  # a hold is never scored; neutral is
                         "new_sample": scored and not analysis.carried_over,  # carried verdicts are not new samples
                     },
                     # The bundle: what Claude proposed, what the joker said, what was sent.
                     "claude_draft": analysis.draft,
                     "joker_opinion": analysis.joker,
-                    "sent_verdict": {
-                        "verdict": analysis.verdict,
-                        "confidence": analysis.confidence,
-                        "outlook_5d": analysis.outlook_5d,
-                        "outlook_20d": analysis.outlook_20d,
-                        "probability_5d": BUCKET_PROBABILITY.get(analysis.outlook_5d),
-                        "probability_20d": BUCKET_PROBABILITY.get(analysis.outlook_20d),
-                    },
+                    "sent_verdict": sent_verdict,
                     "baselines": baselines[key],
+                    "shadow_rules": shadows[key],
+                    "policies": shadow_rules.virtual_policies(sent_verdict, shadows[key], shadow_policy),
                     "weights": VERDICT_WEIGHTS,
                     "analysis": analysis_to_record(analysis),
                     "cards": [card.to_dict() for card in deck.for_owner(key)],

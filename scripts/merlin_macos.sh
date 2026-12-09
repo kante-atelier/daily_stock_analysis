@@ -59,6 +59,19 @@ DART_API_KEY=
 ECOS_API_KEY=
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
+
+# --- 아래는 선택 사항입니다. 비워 두어도 멀린은 동작합니다. ---
+# Claude 구독이 한도·로그인 문제로 막혔을 때만 쓰는 예비 경로(API 크레딧).
+# 허비서가 쓰는 키를 함께 쓰려면 아래 두 줄 그대로 두세요(허비서 파일은 읽기만 합니다).
+CHANGE_REPORT_API_KEY_FILE=~/.hermes/.env
+CHANGE_REPORT_API_KEY_NAME=ANTHROPIC_HERMES_KEY
+# 멀린이 한 달에 API로 쓸 수 있는 추정 금액 상한(달러). 0이면 API를 쓰지 않습니다.
+CHANGE_REPORT_API_MONTHLY_CAP_USD=10
+# 모델을 바꾸려면 아래 줄 앞의 #을 지우고 값을 고치세요.
+# CHANGE_REPORT_ANALYSIS_MODEL=claude-opus-5-5
+# CHANGE_REPORT_BIG_EVENT_MODEL=claude-fable-5-2
+# JOKER_MODEL=
+# HERMES_MODEL=hermes-agent
 TEMPLATE
   chmod 600 "$ENV_FILE"
   say "설정 파일을 만들었습니다: $ENV_FILE"

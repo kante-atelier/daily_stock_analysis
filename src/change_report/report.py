@@ -6,9 +6,10 @@ from __future__ import annotations
 import html
 import re
 from datetime import date, datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
-from .analysis import StockAnalysis
+from . import prompts
+from .analysis import GAP, HOLD, StockAnalysis
 from .collector import EvidenceDeck
 from .formatting import format_evidence_line, format_inline
 from .markets import STOCK_TOPICS, MarketSpec
@@ -59,6 +60,51 @@ def _evidence_line(card: EvidenceCard) -> str:
     return line
 
 
+def outlook_text(bucket: str) -> str:
+    """Bucket name with the fixed probability the program assigns to it."""
+    if bucket not in prompts.BUCKET_PROBABILITY:
+        return "판단 보류"
+    return f"{bucket}(약 {prompts.BUCKET_PROBABILITY[bucket] * 100:.0f}%)"
+
+
+def status_tag(analysis: StockAnalysis) -> str:
+    """Whether today's line is a new verdict, a carried one, a data gap or an AI outage."""
+    if analysis.day_level == GAP:
+        tag = "자료 누락(" + ", ".join(analysis.missing or ["시세"]) + ")"
+        if analysis.carried_over:
+            tag += f" · 이전 판정 유지(분석 {analysis.issue.get('issued_on', '')}, 만료 {analysis.issue.get('expires_on', '')})"
+        return tag
+    if analysis.carried_over:
+        return (
+            f"신규 판정 없음 · 마지막 분석 {analysis.issue.get('issued_on', '')}"
+            f" · 만료 {analysis.issue.get('expires_on', '')}"
+        )
+    if analysis.ai_not_run:
+        return "AI 분석 미실행"
+    if analysis.method == "none":
+        return "판정 없음"
+    return "신규 판정" + (f" · 만료 {analysis.issue['expires_on']}" if analysis.issue.get("expires_on") else "")
+
+
+def joker_line(opinion: Dict[str, Any]) -> str:
+    status = opinion.get("status")
+    if status == "not_run":
+        return f"조커 미실행({opinion.get('reason', '')}) · 검토 사유: {opinion.get('trigger', '')}"
+    if status != "done":
+        return ""
+    card, result = opinion.get("card_id", ""), opinion.get("result", "")
+    where = f" · 원문 위치: {opinion['source_location']}" if opinion.get("source_location") else ""
+    if result == "지지":
+        text = f"조커 검토({card}): 원문이 주장을 뒷받침함. 이의 없음(확신도는 올리지 않음)"
+    elif result == "반박" and opinion.get("quote_verified"):
+        text = f"조커 검토({card}): 반박, 원문 대조 통과. 카드를 빼고 다시 계산함"
+    elif result == "반박":
+        text = f"조커 검토({card}): 반박했으나 원문 대조 미통과. 의견 갈림으로만 표시"
+    else:
+        text = f"조커 검토({card}): 원문만으로는 확인 불가"
+    return f"{text}{where} · 검토 사유: {opinion.get('trigger', '')}"
+
+
 def fact_lines(cards: List[EvidenceCard]) -> List[str]:
     """Plain facts written by code (used when the AI is unavailable)."""
     lines: List[str] = []
@@ -80,6 +126,8 @@ def render_header(
     trade_date: date,
     cutoff: datetime,
     analyses: List[StockAnalysis],
+    ops_notes: Optional[List[str]] = None,
+    common_risk: Optional[Dict[str, Any]] = None,
 ) -> str:
     owner = market_key(spec.code)
     cards = deck.for_owner(owner)
@@ -115,12 +163,26 @@ def render_header(
 
     lines += ["", "<b>오늘의 판정</b>"]
     for analysis in analyses:
-        mark = " ← 어제와 달라짐" if analysis.flipped else ""
+        mark = " ← 판정 바뀜" if analysis.flipped else ""
+        confidence = f" (확신 {analysis.confidence})" if analysis.verdict != HOLD else ""
         lines.append(
-            f"• {_esc(analysis.security.name)}: <b>{analysis.verdict}</b> (확신 {analysis.confidence}){mark}"
+            f"• {_esc(analysis.security.name)}: <b>{analysis.verdict}</b>{confidence}"
+            f" · {_esc(status_tag(analysis))}{mark}"
         )
     flipped = [analysis.security.name for analysis in analyses if analysis.flipped]
     lines.append("판정이 바뀐 종목: " + (_esc(", ".join(flipped)) if flipped else "없음"))
+    lines.append(
+        "<i>판정은 보고서 발송 뒤 처음 거래할 수 있는 시가부터 5거래일·20거래일 동안 종목 수익률이 "
+        "시장 지수보다 높을지를 봅니다. 보류는 채점하지 않습니다.</i>"
+    )
+    if common_risk:
+        if common_risk.get("status") == "done":
+            lines += ["", f"<b>주간 공통 위험 점검(조커)</b>: {_esc(common_risk.get('common_risk', ''))}"]
+            lines += _bullets(common_risk.get("summary") or [])
+        else:
+            lines += ["", f"<b>주간 공통 위험 점검(조커)</b>: 미실행({_esc(common_risk.get('reason', ''))})"]
+    if ops_notes:
+        lines += ["", "<b>운영 메모</b>"] + _bullets(list(ops_notes))
     lines += ["", f"<i>{DISCLAIMER}</i>"]
     return "\n".join(lines)
 
@@ -134,12 +196,25 @@ def render_stock(
     security: Security = analysis.security
     cards = deck.for_owner(security.key)
     head = [f"<b>[{spec.code}] {_esc(security.name)} ({security.code})</b>"]
-    verdict_line = f"판정: <b>{analysis.verdict}</b> · 확신 {analysis.confidence}"
-    if analysis.previous_verdict:
-        verdict_line += f" · 어제 {analysis.previous_verdict}"
+    verdict_line = f"판정: <b>{analysis.verdict}</b>"
+    if analysis.verdict != HOLD:
+        verdict_line += f" · 확신 {analysis.confidence}"
+    verdict_line += f" · {_esc(status_tag(analysis))}"
+    if analysis.previous_verdict and not analysis.carried_over:
+        verdict_line += f" · 이전 {analysis.previous_verdict}"
     head.append(verdict_line)
+    if analysis.outlook_20d:
+        head.append(
+            f"지수보다 나을 가능성: 5거래일 {outlook_text(analysis.outlook_5d)}"
+            f" · 20거래일 {outlook_text(analysis.outlook_20d)}"
+        )
     for note in analysis.adjustments:
         head.append(f"⚠️ {_esc(note)}")
+    for note in analysis.fallbacks:
+        head.append(f"⚙️ 대체 경로: {_esc(note)}")
+    joker = joker_line(analysis.joker)
+    if joker:
+        head.append(f"🃏 {_esc(joker)}")
 
     body: List[str] = ["", "<b>오늘 달라진 사실</b>"]
     changes = [item.text for item in analysis.changes] or fact_lines(cards)
@@ -150,13 +225,15 @@ def render_stock(
         debate = analysis.debate
         body += ["", f"<b>토론</b> ({_esc(analysis.debate_reason)})"]
         body += _bullets(
-            [f"강세 측: {item.text}" for item in debate.get("bull", [])]
-            + [f"약세 측: {item.text}" for item in debate.get("bear", [])]
+            [f"상승 측: {item.text}" for item in debate.get("bull", [])]
+            + [f"하락 측: {item.text}" for item in debate.get("bear", [])]
             + [f"양쪽이 동의: {item.text}" for item in debate.get("agreed", [])]
             + [f"판단 근거: {item.text}" for item in debate.get("reasoning", [])]
         )
         if debate.get("stronger_side"):
             body.append(f"• 근거가 더 강했던 쪽: {_esc(debate['stronger_side'])}")
+    if analysis.risks:
+        body += ["", "<b>이 전망이 틀릴 수 있는 위험</b>"] + _bullets([item.text for item in analysis.risks])
     if analysis.counterpoints:
         body += ["", "<b>반대 근거(독립 검토)</b>"] + _bullets([item.text for item in analysis.counterpoints])
     if analysis.invalidation:
@@ -168,6 +245,8 @@ def render_stock(
         if result is None:
             continue
         bit = f"{TOPIC_LABEL_KO[topic]} {STATUS_LABEL_KO[result.status]}"
+        if result.fallback_from:
+            bit += f"({result.fallback_from} 실패, {result.provider}로 대체 수집)"
         if result.detail and result.status in _BAD_STATUS + (DataStatus.UNSUPPORTED,):
             bit += f"({result.detail})"
         status_bits.append(bit)

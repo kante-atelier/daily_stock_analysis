@@ -28,6 +28,7 @@ class Store:
         self.data_dir = Path(data_dir)
         self.state_path = self.data_dir / "state.json"
         self.log_dir = self.data_dir / "verdicts"
+        self.outbox_dir = self.data_dir / "outbox"
 
     # -- state ---------------------------------------------------------------
     def load_state(self) -> Dict[str, Any]:
@@ -46,6 +47,26 @@ class Store:
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(persistent, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
         tmp.replace(self.state_path)
+
+    # -- outbox: reports that could not be delivered -----------------------------
+    def save_outbox(self, report_key: str, messages: List[str], meta: Dict[str, Any]) -> None:
+        self.outbox_dir.mkdir(parents=True, exist_ok=True)
+        name = hashlib.sha256(report_key.encode("utf-8")).hexdigest()[:16]
+        payload = {"report_key": report_key, "messages": messages, **meta}
+        tmp = self.outbox_dir / f"{name}.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.outbox_dir / f"{name}.json")
+
+    def load_outbox(self) -> List[Tuple[Path, Dict[str, Any]]]:
+        if not self.outbox_dir.exists():
+            return []
+        items = []
+        for path in sorted(self.outbox_dir.glob("*.json"), key=lambda item: item.stat().st_mtime):
+            try:
+                items.append((path, json.loads(path.read_text(encoding="utf-8"))))
+            except (OSError, json.JSONDecodeError):
+                logger.error("Unreadable outbox file skipped: %s", path.name)
+        return items
 
     # -- verdict log ---------------------------------------------------------
     def _log_path(self, trade_date: str) -> Path:

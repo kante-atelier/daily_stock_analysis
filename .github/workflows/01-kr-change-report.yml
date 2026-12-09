@@ -68,11 +68,13 @@ jobs:
           CHANGE_REPORT_LLM_BACKEND: anthropic_api
           CHANGE_REPORT_KR_WATCHLIST: ${{ vars.CHANGE_REPORT_KR_WATCHLIST }}
           CHANGE_REPORT_ANALYSIS_MODEL: ${{ vars.CHANGE_REPORT_ANALYSIS_MODEL }}
-          CHANGE_REPORT_REVIEW_MODEL: ${{ vars.CHANGE_REPORT_REVIEW_MODEL }}
-          CHANGE_REPORT_DEBATE_MODEL: ${{ vars.CHANGE_REPORT_DEBATE_MODEL }}
-          CHANGE_REPORT_JUDGE_MODEL: ${{ vars.CHANGE_REPORT_JUDGE_MODEL }}
+          CHANGE_REPORT_BIG_EVENT_MODEL: ${{ vars.CHANGE_REPORT_BIG_EVENT_MODEL }}
+          CHANGE_REPORT_MODEL_FALLBACKS: ${{ vars.CHANGE_REPORT_MODEL_FALLBACKS }}
+          CHANGE_REPORT_API_MONTHLY_CAP_USD: ${{ vars.CHANGE_REPORT_API_MONTHLY_CAP_USD }}
           CHANGE_REPORT_DEBATE_MODE: ${{ vars.CHANGE_REPORT_DEBATE_MODE }}
-          CHANGE_REPORT_MAX_DEBATES_PER_DAY: ${{ vars.CHANGE_REPORT_MAX_DEBATES_PER_DAY }}
+          # The joker (Codex CLI) and Hermes live on the owner's computer only.
+          JOKER_BACKEND: "off"
+          HERMES_ENABLED: "false"
           CHANGE_REPORT_DATA_DIR: ${{ env.DATA_DIR }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}

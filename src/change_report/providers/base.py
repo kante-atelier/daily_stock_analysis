@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Dict, Optional
 
-from ..models import DataStatus, FetchResult, Security, Topic
+from ..models import DataStatus, EvidenceCard, FetchResult, Security, Topic
 
 ALLOWED = "허용"
 UNCLEAR = "불명"
@@ -52,6 +52,10 @@ class Provider:
 
     def fetch(self, topic: Topic, security: Optional[Security], ctx: RunContext) -> FetchResult:
         return FetchResult(topic=topic.value, status=DataStatus.UNSUPPORTED, provider=self.name)
+
+    def original_text(self, card: EvidenceCard) -> Optional[str]:
+        """Full original document behind an event card, or None when there is none."""
+        return None
 
     def _result(self, topic: Topic, status: DataStatus, cards=None, detail: str = "") -> FetchResult:
         return FetchResult(

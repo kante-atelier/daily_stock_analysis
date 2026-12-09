@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""One daily run: collect -> analyze -> log verdicts -> attach references ->
-send -> log delivery -> save state."""
+"""One daily run: resend anything undelivered -> collect -> triage -> analyze
+only what changed -> log verdicts -> attach references -> send (or keep for a
+later resend) -> save state."""
 
 from __future__ import annotations
 
@@ -9,12 +10,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional
 
-from .analysis import StockAnalysis, StockAnalyzer, analysis_to_record
+from .analysis import ACTIVE, GAP, HOLD, StockAnalysis, StockAnalyzer, analysis_to_record, build_user_prompt, triage
 from .broadcast import broadcast_reference
-from .collector import EvidenceDeck, collect
-from .llm import LLMClient, UsageLedger, build_llm
+from .collector import EvidenceDeck, collect, fetch_original
+from .hermes import MAX_DOCS_PER_STOCK, HermesDesk, momentum_baseline
+from .joker import AUDIT, COMMON_RISK, JokerBudget, JokerDesk, week_key
+from .llm import ApiBudget, LLMClient, UsageLedger, build_claude, build_hermes, build_joker, parse_prices
 from .markets import MarketSpec, build_market
 from .models import market_key
+from .prompts import BUCKET_PROBABILITY
 from .providers.base import RunContext
 from .report import render_header, render_stock
 from .settings import Settings
@@ -24,9 +28,12 @@ from .telegram import TelegramSender
 logger = logging.getLogger(__name__)
 
 REPORT_VERSION = 1
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # Daily prices need a few minutes after the 15:30 close to settle.
 SESSION_SETTLE = time(15, 45)
+LATE_NOTICE = "⏰ <b>지연 발송</b>: 앞서 보내지 못해 보관해 둔 보고서입니다."
+# Fixed weights: only Claude's rule-checked verdict counts. Never tuned automatically.
+VERDICT_WEIGHTS = {"claude": 1, "joker": 0, "glm_shadow": 0, "momentum_rule": 0, "broadcast": 0}
 
 
 @dataclass
@@ -37,6 +44,7 @@ class RunOutcome:
     messages: List[str] = field(default_factory=list)
     analyses: List[StockAnalysis] = field(default_factory=list)
     usage: Dict[str, int] = field(default_factory=dict)
+    notes: List[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -50,6 +58,53 @@ def _metric(deck: EvidenceDeck, owner: str, metric: str) -> Optional[float]:
     return None
 
 
+def _resend_outbox(store: Store, sender: TelegramSender, state: Dict[str, Any], spec: MarketSpec) -> List[str]:
+    """Deliver reports kept from an earlier failed send. Returns notes for today's header."""
+    notes: List[str] = []
+    for path, item in store.load_outbox():
+        report_key = str(item.get("report_key", ""))
+        unsent = sender.send_pending(list(item.get("messages") or []))
+        if unsent:
+            store.save_outbox(report_key, unsent, {key: item[key] for key in ("trade_date", "run_id") if key in item})
+            logger.error("Kept report is still undelivered: %s", report_key)
+            continue
+        sent_at = datetime.now(spec.tz).isoformat(timespec="seconds")
+        store.append(
+            str(item.get("trade_date") or sent_at[:10]),
+            {
+                "type": "delivery",
+                "schema": SCHEMA_VERSION,
+                "run_id": item.get("run_id", ""),
+                "report_key": report_key,
+                "channel": "telegram",
+                "ok": True,
+                "resent": True,
+                "sent_at": sent_at,
+            },
+        )
+        state.setdefault("sent", {})[report_key] = sent_at
+        path.unlink()
+        store.save_state(state)
+        notes.append(f"보관해 둔 보고서({item.get('trade_date', '')})를 지연 발송함")
+        logger.info("Kept report delivered late: %s", report_key)
+    return notes
+
+
+def _extract_filing_cards(spec: MarketSpec, deck: EvidenceDeck, hermes: HermesDesk) -> None:
+    """Let the helper find figures in new important filings; only verified ones become cards."""
+    for security in spec.securities:
+        parents = [
+            card for card in deck.for_owner(security.key)
+            if card.kind == "event" and card.is_new and card.important and card.doc_id
+        ][:MAX_DOCS_PER_STOCK]
+        for parent in parents:
+            if hermes.down:
+                return
+            original = fetch_original(spec, deck, parent)
+            if original:
+                deck.add_cards(hermes.extract_cards(security, parent, original))
+
+
 def run(
     market: str = "KR",
     *,
@@ -60,6 +115,8 @@ def run(
     settings: Optional[Settings] = None,
     spec: Optional[MarketSpec] = None,
     llm: Optional[LLMClient] = None,
+    joker_llm: Optional[LLMClient] = None,
+    hermes_llm: Optional[LLMClient] = None,
     sender: Optional[TelegramSender] = None,
 ) -> RunOutcome:
     settings = settings or Settings.from_env()
@@ -69,6 +126,9 @@ def run(
 
     store = Store(settings.data_dir)
     state: Dict[str, Any] = store.load_state()
+    sender = sender or TelegramSender(settings.telegram_bot_token, settings.telegram_chat_id)
+    ops_notes: List[str] = [] if dry_run else _resend_outbox(store, sender, state, spec)
+
     on_time = spec.is_session(today) and now.time() >= SESSION_SETTLE
     if on_time:
         trade_date = today
@@ -82,10 +142,17 @@ def run(
     if not on_time and not force and not catch_up:
         reason = "장 마감 전" if spec.is_session(today) else "휴장일"
         logger.info("No report to send now (%s)", "session open" if spec.is_session(today) else "market closed")
-        return RunOutcome(status="skipped", reason=reason, trade_date=today.isoformat())
+        return RunOutcome(status="skipped", reason=reason, trade_date=today.isoformat(), notes=ops_notes)
     if not force and not dry_run and report_key in state.get("sent", {}):
         logger.info("Report %s was already sent; skipping", report_key)
-        return RunOutcome(status="skipped", reason="이미 발송함", trade_date=trade_date.isoformat())
+        return RunOutcome(status="skipped", reason="이미 발송함", trade_date=trade_date.isoformat(), notes=ops_notes)
+    if not force and not dry_run and any(item.get("report_key") == report_key for _, item in store.load_outbox()):
+        # Already analyzed and logged; only the delivery is missing. Do not analyze twice.
+        logger.error("Report %s is kept for resend; Telegram is still failing", report_key)
+        return RunOutcome(
+            status="send_failed", reason="텔레그램 발송 실패(보관 중, 다음 실행 때 다시 보냄)",
+            trade_date=trade_date.isoformat(),
+        )
 
     state["watch_codes"] = [security.code for security in spec.securities]
     ctx = RunContext(
@@ -98,32 +165,104 @@ def run(
     )
     deck = collect(spec, ctx)
 
-    if llm is None and use_ai:
-        llm = build_llm(settings.llm_backend, claude_bin=settings.claude_bin, api_key=settings.anthropic_api_key)
-        if llm is None:
-            logger.warning("LLM backend %s is not available; sending facts only", settings.llm_backend)
     ledger = UsageLedger()
-    analyzer = StockAnalyzer(spec, settings, llm if use_ai else None, ledger)
+    budget = ApiBudget(
+        settings.data_dir / "api_spend.json", settings.api_monthly_cap_usd, parse_prices(settings.api_prices),
+        today=lambda: today,
+    )
+    if use_ai:
+        if llm is None:
+            llm = build_claude(settings, budget)
+            if llm is None:
+                logger.warning("No Claude backend is available; sending facts only")
+        if joker_llm is None:
+            joker_llm = build_joker(settings)
+        if hermes_llm is None:
+            hermes_llm = build_hermes(settings)
+    else:
+        llm = joker_llm = hermes_llm = None
+
+    hermes = HermesDesk(hermes_llm, settings.hermes_model, ledger)
+    _extract_filing_cards(spec, deck, hermes)
+    joker: Optional[JokerDesk] = None
+    if use_ai and settings.joker_backend != "off":
+        joker = JokerDesk(
+            spec,
+            joker_llm,
+            settings.joker_model,
+            JokerBudget(settings.data_dir / "joker_budget.json", settings.joker_max_per_day, settings.joker_max_per_week),
+            ledger,
+            unavailable_reason="조커 실행 파일 없음" if settings.joker_backend == "codex_cli" else "",
+        )
+    analyzer = StockAnalyzer(spec, settings, llm, ledger, joker)
+
+    issues: Dict[str, Dict[str, Any]] = state.setdefault("issues", {})
+    pending: Dict[str, str] = state.setdefault("needs_analysis", {})
     last_verdicts: Dict[str, Dict[str, str]] = state.setdefault("last_verdicts", {})
     analyses: List[StockAnalysis] = []
     for security in spec.securities:
-        last = last_verdicts.get(security.key, {})
+        key = security.key
+        last = last_verdicts.get(key, {})
         if last.get("date") == trade_date.isoformat():
             previous = last.get("previous", "")  # same-day re-run
         else:
             previous = last.get("verdict", "")
-        analyses.append(analyzer.analyze(security, deck, trade_date, previous))
+        issue = issues.get(key)
+        day = triage(settings, deck, security, trade_date, issue, pending.get(key, ""))
+        if day.level == ACTIVE:
+            analyses.append(analyzer.analyze(security, deck, trade_date, previous, day))
+        else:
+            analyses.append(analyzer.carry(security, day, trade_date, issue, previous))
+
+    # Comparison baselines, recorded every day and never fed back into a verdict.
+    index_return = _metric(deck, market_key(spec.code), "return_20d")
+    baselines: Dict[str, Dict[str, Any]] = {}
+    for security in spec.securities:
+        baselines[security.key] = {
+            "momentum_20d": momentum_baseline(_metric(deck, security.key, "return_20d"), index_return),
+            "glm_shadow": hermes.shadow_verdict(security, build_user_prompt(spec, deck, security, trade_date)),
+        }
+    if use_ai and settings.hermes_enabled and hermes.down:
+        ops_notes.append(f"허비서 미실행({hermes.down}): 그림자 판정·본문 값 추출을 건너뜀. 판정에는 영향 없음")
+
+    # Weekly joker jobs: a blind audit on a hash-drawn day, and a common-risk check at week end.
+    audit: Dict[str, Any] = {}
+    common: Dict[str, Any] = {}
+    if joker is not None and joker.llm is not None:
+        target = joker.audit_target(trade_date, spec.securities)
+        if target is not None and joker.budget.used(trade_date, AUDIT)[1] == 0:
+            # Fresh call, cards only: no Claude answer, no operating verdict, no broadcast opinion.
+            audit = joker.blind_audit(target, build_user_prompt(spec, deck, target, trade_date), trade_date)
+            audit["security"] = target.key
+        week_ends = week_key(spec.next_session(trade_date)) != week_key(trade_date)
+        if week_ends and joker.budget.used(trade_date, COMMON_RISK)[1] == 0:
+            common = joker.common_risk(analyses, deck, trade_date)
+
+    api_calls = getattr(llm, "api_calls", 0)
+    llm_events = list(getattr(llm, "events", []))
+    if api_calls:
+        ops_notes.append(
+            f"Claude 구독 대신 API 크레딧으로 {api_calls}회 호출함 · 이번 달 추정 사용액 "
+            f"${budget.spent():.2f} / 멀린 상한 ${budget.cap_usd:.2f}"
+        )
+    if any(event["backend"] == "anthropic_api_cap" for event in llm_events):
+        ops_notes.append(f"API 크레딧은 멀린 월 상한(${budget.cap_usd:.2f})에 도달해 쓰지 않음")
 
     # Verdicts are logged before anything else can touch them.
     run_id = now.strftime("%Y%m%dT%H%M%S%z")
     market_cards = [card.to_dict() for card in deck.for_owner(market_key(spec.code))]
+    scoring_start = spec.next_session(trade_date).isoformat()
     if not dry_run:
         for analysis in analyses:
             key = analysis.security.key
             statuses = {
-                topic: {"status": result.status.value, "provider": result.provider, "detail": result.detail}
+                topic: {
+                    "status": result.status.value, "provider": result.provider, "detail": result.detail,
+                    "fallback_from": result.fallback_from,
+                }
                 for topic, result in deck.results.get(key, {}).items()
             }
+            scored = analysis.verdict != HOLD
             store.append(
                 trade_date.isoformat(),
                 {
@@ -140,6 +279,32 @@ def run(
                     "close": _metric(deck, key, "close"),
                     "index_close": _metric(deck, market_key(spec.code), "close"),
                     "return_20d": _metric(deck, key, "return_20d"),
+                    "issue": {
+                        **analysis.issue,
+                        "issued_at": ctx.collected_at if not analysis.carried_over else "",
+                        "carried_over": analysis.carried_over,
+                    },
+                    "scoring": {
+                        "event": "stock total return > index total return",
+                        "start": "first tradable open after delivery",
+                        "start_session": scoring_start,
+                        "horizons_sessions": [5, 20],
+                        "scored": scored,  # a hold is never scored; neutral is
+                        "new_sample": scored and not analysis.carried_over,  # carried verdicts are not new samples
+                    },
+                    # The bundle: what Claude proposed, what the joker said, what was sent.
+                    "claude_draft": analysis.draft,
+                    "joker_opinion": analysis.joker,
+                    "sent_verdict": {
+                        "verdict": analysis.verdict,
+                        "confidence": analysis.confidence,
+                        "outlook_5d": analysis.outlook_5d,
+                        "outlook_20d": analysis.outlook_20d,
+                        "probability_5d": BUCKET_PROBABILITY.get(analysis.outlook_5d),
+                        "probability_20d": BUCKET_PROBABILITY.get(analysis.outlook_20d),
+                    },
+                    "baselines": baselines[key],
+                    "weights": VERDICT_WEIGHTS,
                     "analysis": analysis_to_record(analysis),
                     "cards": [card.to_dict() for card in deck.for_owner(key)],
                     "market_cards": market_cards,
@@ -147,16 +312,26 @@ def run(
                     "llm_backend": settings.llm_backend,
                     "models": {
                         "analysis": settings.analysis_model,
-                        "review": settings.review_model,
-                        "debate": settings.debate_model,
-                        "judge": settings.judge_model,
+                        "big_event": settings.big_event_model,
+                        "fallbacks": settings.model_fallbacks,
+                        "joker": settings.joker_model or settings.joker_backend,
+                        "hermes": settings.hermes_model,
                     },
                     "usage": ledger.for_security(key),
                 },
             )
+        for kind, payload in (("blind_audit", audit), ("common_risk", common)):
+            if payload:
+                store.append(
+                    trade_date.isoformat(),
+                    {
+                        "type": kind, "schema": SCHEMA_VERSION, "run_id": run_id, "report_key": report_key,
+                        "trade_date": trade_date.isoformat(), **payload,
+                    },
+                )
 
     # Broadcast opinions are attached only now, after the verdicts are fixed.
-    messages = [render_header(spec, deck, trade_date, now, analyses)]
+    messages = [render_header(spec, deck, trade_date, now, analyses, ops_notes, common)]
     for analysis in analyses:
         messages += render_stock(spec, deck, analysis, broadcast_reference(analysis.security))
 
@@ -166,13 +341,17 @@ def run(
         messages=messages,
         analyses=analyses,
         usage=ledger.totals(),
+        notes=ops_notes,
     )
     if dry_run:
         return outcome
 
-    sender = sender or TelegramSender(settings.telegram_bot_token, settings.telegram_chat_id)
-    sent = sender.send(messages)
+    unsent = sender.send_pending(messages)
+    sent = not unsent
     sent_at = datetime.now(spec.tz).isoformat(timespec="seconds")
+    if unsent:
+        # Keep what is left and deliver it at the next run instead of analyzing again.
+        store.save_outbox(report_key, [LATE_NOTICE] + unsent, {"trade_date": trade_date.isoformat(), "run_id": run_id})
     store.append(
         trade_date.isoformat(),
         {
@@ -182,17 +361,34 @@ def run(
             "report_key": report_key,
             "channel": "telegram",
             "ok": sent,
+            "kept_for_resend": bool(unsent),
             "scheduled": f"{trade_date.isoformat()} {spec.report_time}",
             "sent_at": sent_at if sent else None,
             "usage_total": ledger.totals(),
+            "llm_failed_attempts": llm_events,
+            "ops_notes": ops_notes,
         },
     )
     for analysis in analyses:
-        last_verdicts[analysis.security.key] = {
+        key = analysis.security.key
+        last_verdicts[key] = {
             "date": trade_date.isoformat(),
             "verdict": analysis.verdict,
             "previous": analysis.previous_verdict,
         }
+        if analysis.method in ("ai", "ai+debate"):
+            issues[key] = {
+                **analysis.issue,
+                "verdict": analysis.verdict,
+                "confidence": analysis.confidence,
+                "outlook_5d": analysis.outlook_5d,
+                "outlook_20d": analysis.outlook_20d,
+            }
+            pending.pop(key, None)
+        elif analysis.day_level == GAP:
+            pending[key] = "자료 누락 뒤 재확인"
+        elif analysis.ai_not_run:
+            pending[key] = "AI 분석 미실행 뒤 재분석"
     if sent:
         state.setdefault("sent", {})[report_key] = sent_at
         # Keep the sent ledger small.
@@ -200,6 +396,6 @@ def run(
     store.save_state(state)
     outcome.status = "sent" if sent else "send_failed"
     if not sent:
-        outcome.reason = "텔레그램 발송 실패"
+        outcome.reason = "텔레그램 발송 실패(보관함, 다음 실행 때 다시 보냄)"
     logger.info("Change report %s finished: %s, tokens %s", report_key, outcome.status, ledger.totals())
     return outcome

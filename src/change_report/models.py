@@ -128,6 +128,7 @@ class FetchResult:
     provider: str
     cards: List[EvidenceCard] = field(default_factory=list)
     detail: str = ""
+    fallback_from: str = ""  # primary provider that failed before this one answered
 
     @property
     def healthy(self) -> bool:

@@ -10,10 +10,16 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 
-from src.change_report import markets, runner
-from src.change_report.analysis import StockAnalyzer
+from src.change_report import llm as src_llm
+from src.change_report import markets, prompts, runner
+from src.change_report.analysis import StockAnalyzer, triage
+from src.change_report.hermes import momentum_baseline, verify_candidate
+from src.change_report.joker import JokerBudget
 from src.change_report.collector import collect
-from src.change_report.llm import ClaudeCliLLM, LLMError, LLMResult, UsageLedger, build_llm
+from src.change_report.llm import (
+    ApiBudget, ClaudeChain, ClaudeCliLLM, CodexCliLLM, HermesLLM, LLMError, LLMResult, UsageLedger,
+    build_claude, parse_prices,
+)
 from src.change_report.markets import MarketSpec, build_market, register_market
 from src.change_report.models import DataStatus, EvidenceCard, FetchResult, Security, Topic, market_key
 from src.change_report.providers.base import FORBIDDEN, Provider, RunContext, UsageRights
@@ -150,18 +156,23 @@ def stmt(text, **claims):
     return {"text": text, "claims": [{"card": card, "direction": direction} for card, direction in claims.items()]}
 
 
-def analyst_answer(verdict="강세", key_cards=("E4",), changes=None):
+_OUTLOOK = {"상승": "높음", "하락": "낮음", "중립": "비슷함", "보류": "판단 보류"}
+
+
+def analyst_answer(verdict="상승", key_cards=("E4",), changes=None, confidence="보통", risks=None):
     return {
         "changes": changes or [stmt("종가는 {E3}, 등락률은 {E4}였다.", E3="none", E4="up")],
         "hypotheses": [],
-        "verdict": verdict,
-        "confidence": "보통",
+        "risks": risks or [],
+        "outlook_5d": _OUTLOOK[verdict],
+        "outlook_20d": _OUTLOOK[verdict],
+        "confidence": confidence,
         "key_cards": list(key_cards),
-        "invalidation": ["등락률이 다시 내리면 버린다."],
+        "invalidation": [stmt("등락률({E4})이 다시 내리면 버린다.", E4="none")],
     }
 
 
-def reviewer_answer(lean="강세"):
+def reviewer_answer(lean="상승"):
     return {"against_bull": [stmt("지수도 {E2} 움직였다.", E2="up")], "against_bear": [], "lean": lean}
 
 
@@ -403,20 +414,26 @@ def test_kr_market_builds_with_default_watchlist():
 
 
 # -- verdict rules ---------------------------------------------------------------
+REVIEW_ON = dict(debate_mode="conditional", max_debates_per_day=0)  # reviewer runs, debate never
+
+
 def test_verdict_kept_when_key_evidence_passes():
     llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
-    analysis, _ = analyze(fake_spec(), llm)
-    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("강세", "보통", ["E4"])
+    analysis, _ = analyze(fake_spec(), llm, Settings(**REVIEW_ON))
+    assert (analysis.outlook_5d, analysis.outlook_20d) == ("높음", "높음")
+    assert analysis.issue == {"issue_id": "KR:005930|2026-12-08", "issued_on": "2026-12-08", "expires_on": "2027-01-08"}
+    assert analysis.invalidation[0].text == "등락률(+10.00%[E4])이 다시 내리면 버린다."
+    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("상승", "보통", ["E4"])
     assert analysis.counterpoints[0].text == "지수도 +1.00%[E2] 움직였다."
     assert [call["role"] for call in llm.calls] == ["analyst", "reviewer"]
     # The reviewer never sees the analyst's conclusion.
-    assert llm.calls[1]["user"] == llm.calls[0]["user"] and "강세" not in llm.calls[1]["user"]
+    assert llm.calls[1]["user"] == llm.calls[0]["user"] and "상승" not in llm.calls[1]["user"]
 
 
 def test_verdict_held_when_key_evidence_fails_source_check():
     bad = analyst_answer(changes=[stmt("등락률은 {E4}로 크게 내렸다.", E4="down")])
     analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": bad, "reviewer": reviewer_answer()}))
-    assert analysis.verdict == "보류" and analysis.proposed_verdict == "강세"
+    assert analysis.verdict == "보류" and analysis.proposed_verdict == "상승"
     assert analysis.changes == [] and len(analysis.dropped) == 1
     assert any("핵심 근거" in note for note in analysis.adjustments)
 
@@ -424,13 +441,20 @@ def test_verdict_held_when_key_evidence_fails_source_check():
 def test_partial_key_loss_lowers_confidence():
     answer = analyst_answer(key_cards=("E4", "E3"), changes=[stmt("등락률은 {E4}였다.", E4="up")])
     analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": answer, "reviewer": reviewer_answer()}))
-    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("강세", "낮음", ["E4"])
+    assert (analysis.verdict, analysis.confidence, analysis.key_cards) == ("상승", "낮음", ["E4"])
 
 
 def test_opposite_review_without_debate_becomes_neutral():
-    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer("약세")})
-    analysis, _ = analyze(fake_spec(), llm)
-    assert (analysis.verdict, analysis.confidence) == ("중립", "낮음")
+    llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer("하락")})
+    analysis, _ = analyze(fake_spec(), llm, Settings(**REVIEW_ON))
+    assert (analysis.verdict, analysis.confidence, analysis.outlook_20d) == ("중립", "낮음", "비슷함")
+
+
+def test_default_mode_calls_claude_once_without_reviewer_or_judge():
+    llm = ScriptedLLM({"analyst": analyst_answer()})
+    analysis, _ = analyze(fake_spec(), llm, Settings())
+    assert [call["role"] for call in llm.calls] == ["analyst"] and analysis.method == "ai"
+    assert Settings().debate_mode == "off"
 
 
 def test_market_alert_forces_hold():
@@ -447,10 +471,10 @@ def test_llm_failure_and_missing_key_hold_verdict():
     assert (analysis.verdict, analysis.method) == ("보류", "facts_only")
 
 
-def debate_answers(judge_verdict="약세"):
+def debate_answers(judge_verdict="하락"):
     return {
         "analyst": analyst_answer(),
-        "reviewer": reviewer_answer("약세"),
+        "reviewer": reviewer_answer("하락"),
         "debate_bull_r1": {"points": [stmt("등락률 {E4}", E4="up")]},
         "debate_bear_r1": {"points": [stmt("지수 대비 과열, 등락률 {E4}", E4="up")]},
         "debate_bull_r2": {"rebuttal": []},
@@ -458,11 +482,11 @@ def debate_answers(judge_verdict="약세"):
         "judge": {
             "agreed_facts": [stmt("등락률은 {E4}였다.", E4="up")],
             "reasoning": [stmt("하루 움직임 {E4}만으로는 부족하다.", E4="none")],
-            "stronger_side": "약세 측",
+            "stronger_side": "하락 측",
             "verdict": judge_verdict,
             "confidence": "보통",
             "key_cards": ["E4"],
-            "invalidation": ["거래가 식으면 버린다."],
+            "invalidation": [stmt("등락률({E4})이 식으면 버린다.", E4="none")],
         },
     }
 
@@ -474,25 +498,25 @@ def test_conditional_debate_runs_on_conflict_with_daily_cap():
     deck = collect(spec, make_ctx())
     analyzer = StockAnalyzer(spec, settings, llm, UsageLedger())
     first = analyzer.analyze(spec.securities[0], deck, TRADE_DATE)
-    assert (first.verdict, first.method, first.debate_reason) == ("약세", "ai+debate", "분석과 독립 검토가 정반대")
+    assert (first.verdict, first.method, first.debate_reason) == ("하락", "ai+debate", "분석과 독립 검토가 정반대")
     assert first.debate["shared_cards"] == ["E4"]
     judge_call = next(call for call in llm.calls if call["role"] == "judge")
     assert judge_call["model"] == "judge-model" and "E4" in judge_call["user"]
     # Second stock the same day: cap reached, falls back to the no-debate rule.
     llm.answers["analyst"] = analyst_answer(key_cards=("E6",), changes=[stmt("등락률 {E6}", E6="up")])
-    llm.answers["reviewer"] = {"against_bull": [], "against_bear": [], "lean": "약세"}
+    llm.answers["reviewer"] = {"against_bull": [], "against_bear": [], "lean": "하락"}
     second = analyzer.analyze(spec.securities[1], deck, TRADE_DATE)
     assert (second.verdict, second.method) == ("중립", "ai")
 
 
 def test_debate_all_mode_and_flip_trigger():
     settings = Settings(debate_mode="all")
-    analysis, _ = analyze(fake_spec(), ScriptedLLM(debate_answers("강세")), settings)
+    analysis, _ = analyze(fake_spec(), ScriptedLLM(debate_answers("상승")), settings)
     assert analysis.method == "ai+debate" and analysis.debate_reason == "전 종목 토론 설정"
-    answers = debate_answers("강세")
-    answers["reviewer"] = reviewer_answer("강세")
+    answers = debate_answers("상승")
+    answers["reviewer"] = reviewer_answer("상승")
     settings = Settings(debate_mode="conditional")
-    analysis, _ = analyze(fake_spec(), ScriptedLLM(answers), settings, previous="약세")
+    analysis, _ = analyze(fake_spec(), ScriptedLLM(answers), settings, previous="하락")
     assert analysis.debate_reason == "판정이 전일과 뒤집힘" and analysis.flipped
 
 
@@ -507,7 +531,9 @@ class RecordingPost:
 
 
 def run_once(tmp_path, post, now=None, force=False, dry_run=False, llm=None, spec=None, **kwargs):
-    settings = Settings(data_dir=tmp_path, debate_mode="off", telegram_bot_token="t", telegram_chat_id="42")
+    settings = kwargs.pop("settings", None) or Settings(
+        data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off", hermes_enabled=False
+    )
     settings.claude_bin = "definitely-not-installed-claude"  # never start a real CLI from tests
     llm = llm or ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
     return runner.run(
@@ -526,17 +552,17 @@ def run_once(tmp_path, post, now=None, force=False, dry_run=False, llm=None, spe
 def test_run_sends_logs_and_dedupes(tmp_path):
     post = RecordingPost()
     outcome = run_once(tmp_path, post)
-    assert outcome.status == "sent" and outcome.usage["input_tokens"] == 200
+    assert outcome.status == "sent" and outcome.usage["input_tokens"] == 100
     assert all(payload["chat_id"] == "42" and payload["parse_mode"] == "HTML" for payload in post.payloads)
     header = post.payloads[0]["text"]
-    assert "정규장 종가 기준 · 정보 마감 18:05 KST" in header and "삼성전자: <b>강세</b>" in header
+    assert "정규장 종가 기준 · 정보 마감 18:05 KST" in header and "삼성전자: <b>상승</b>" in header
     assert "+10.00%[E4]" in post.payloads[1]["text"] and "<blockquote expandable>" in post.payloads[1]["text"]
 
     store = Store(tmp_path)
     records = list(store.iter_records())
     assert [record["type"] for record in records] == ["verdict", "delivery"]
     verdict = records[0]
-    assert verdict["analysis"]["verdict"] == "강세" and verdict["close"] == 110.0
+    assert verdict["analysis"]["verdict"] == "상승" and verdict["close"] == 110.0
     assert verdict["cutoff"].startswith("2026-12-08T18:05") and verdict["usage"][0]["role"] == "analyst"
     assert records[1]["ok"] is True and records[1]["sent_at"]
     assert store.verify_chain() == (True, [])
@@ -547,14 +573,14 @@ def test_run_sends_logs_and_dedupes(tmp_path):
     # Next day the stored verdict is shown as "yesterday".
     flipped_llm = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=()), "reviewer": reviewer_answer("중립")})
     next_day = run_once(tmp_path, post, now=datetime(2026, 12, 9, 18, 0, tzinfo=KST), llm=flipped_llm)
-    assert next_day.analyses[0].previous_verdict == "강세" and next_day.analyses[0].flipped
+    assert next_day.analyses[0].previous_verdict == "상승" and next_day.analyses[0].flipped
     assert "판정이 바뀐 종목: 삼성전자" in next_day.messages[0]
 
 
 def test_verdict_log_detects_tampering(tmp_path):
     run_once(tmp_path, RecordingPost())
     path = tmp_path / "verdicts" / "2026.jsonl"
-    path.write_text(path.read_text(encoding="utf-8").replace('"verdict":"강세"', '"verdict":"약세"', 1), encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8").replace('"verdict":"상승"', '"verdict":"하락"', 1), encoding="utf-8")
     ok, problems = Store(tmp_path).verify_chain()
     assert not ok and problems
 
@@ -578,8 +604,18 @@ def test_dry_run_writes_nothing_and_failed_send_is_reported(tmp_path):
     assert failed.status == "send_failed" and not failed.ok
     records = list(Store(tmp_path).iter_records())
     assert records[-1]["type"] == "delivery" and records[-1]["ok"] is False and records[-1]["sent_at"] is None
-    # Not marked as sent, so the next run retries.
-    assert run_once(tmp_path, RecordingPost()).status == "sent"
+    # Kept locally; the next run delivers the kept report without analyzing again.
+    assert len(list((tmp_path / "outbox").glob("*.json"))) == 1
+    still_down = run_once(tmp_path, RecordingPost(ok=False), llm=ScriptedLLM({}))
+    assert still_down.status == "send_failed" and "보관" in still_down.reason
+    post = RecordingPost()
+    recovered = run_once(tmp_path, post, llm=ScriptedLLM({}))
+    assert (recovered.status, recovered.reason) == ("skipped", "이미 발송함")
+    assert "지연 발송" in post.payloads[0]["text"] and "삼성전자" in post.payloads[1]["text"]
+    assert list((tmp_path / "outbox").glob("*.json")) == []
+    records = list(Store(tmp_path).iter_records())
+    assert records[-1]["type"] == "delivery" and records[-1]["resent"] is True
+    assert [record["type"] for record in records].count("verdict") == 1
 
 
 def test_broadcast_reference_is_attached_after_verdict_is_logged(tmp_path, monkeypatch):
@@ -680,17 +716,21 @@ def test_claude_cli_backend_errors_become_llm_errors(stdout):
 
 
 def test_claude_cli_backend_accepts_json_in_result_text():
-    stdout = cli_envelope(structured_output=None, result='{"lean": "강세"}')
+    stdout = cli_envelope(structured_output=None, result='{"lean": "상승"}')
     llm = ClaudeCliLLM("claude", run=lambda *args, **kwargs: FakeCompleted(stdout))
-    assert llm.complete_json(role="r", model="m", system="s", user="u", schema={}).data == {"lean": "강세"}
+    assert llm.complete_json(role="r", model="m", system="s", user="u", schema={}).data == {"lean": "상승"}
 
 
-def test_build_llm_defaults_and_missing_backends(monkeypatch):
+def test_default_models_and_missing_backends(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "CHANGE_REPORT_API_KEY_FILE", "CHANGE_REPORT_ANALYSIS_MODEL"):
+        monkeypatch.delenv(name, raising=False)
     settings = Settings.from_env()
-    assert settings.llm_backend == "claude_cli" and settings.judge_model == "claude-fable-5-2"
-    assert settings.analysis_model == "claude-sonnet-5-5"
-    assert build_llm("claude_cli", claude_bin="definitely-not-installed-claude") is None
-    assert build_llm("anthropic_api", api_key="") is None
+    assert (settings.analysis_model, settings.big_event_model) == ("claude-opus-5-5", "claude-fable-5-2")
+    assert settings.model_fallbacks == ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"]
+    assert (settings.joker_backend, settings.joker_max_per_day, settings.joker_max_per_week) == ("codex_cli", 2, 4)
+    assert settings.api_monthly_cap_usd == 10.0
+    settings.claude_bin = "definitely-not-installed-claude"
+    assert build_claude(settings) is None
 
 
 # -- telegram ----------------------------------------------------------------------
@@ -704,3 +744,453 @@ def test_split_message_keeps_lines_whole():
 def test_telegram_not_configured_does_not_send():
     post = RecordingPost()
     assert TelegramSender("", "", http_post=post).send(["hi"]) is False and post.payloads == []
+
+
+def test_telegram_retries_then_gives_up_only_on_that_message():
+    waits, answers = [], [500, 500, 200, 500, 500, 500]
+
+    def post(url, json=None, timeout=None):
+        status = answers.pop(0)
+        return FakeResponse(payload={"ok": status == 200}, status_code=status)
+
+    sender = TelegramSender("t", "42", http_post=post, sleep=waits.append)
+    assert sender.send_pending(["first", "second", "third"]) == ["second", "third"]
+    assert waits == [2.0, 6.0, 2.0, 6.0]
+
+
+# -- failover ------------------------------------------------------------------------
+class FlakyBackend:
+    """Fails per model with a given kind; otherwise answers."""
+
+    def __init__(self, backend, failures=None):
+        self.backend, self.failures, self.calls = backend, failures or {}, []
+
+    def complete_json(self, *, role, model, system, user, schema):
+        self.calls.append(model)
+        if model in self.failures:
+            raise LLMError("nope", self.failures[model])
+        return LLMResult(data={"ok": model}, model=model, backend=self.backend, usage={"input_tokens": 1_000_000})
+
+
+ORDER = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"]
+PRICES = parse_prices("claude-fable-5-2=8/40,claude-opus-5-5=4/20,claude-sonnet-5-5=2/10")
+
+
+def ask(chain, model="claude-fable-5-2"):
+    return chain.complete_json(role="analyst", model=model, system="s", user="u", schema={})
+
+
+def test_subscription_quota_falls_over_to_api_credit_for_the_same_model(tmp_path):
+    cli = FlakyBackend("claude_cli", {"claude-fable-5-2": "quota"})
+    api = FlakyBackend("anthropic_api")
+    budget = ApiBudget(tmp_path / "api_spend.json", 10.0, PRICES, today=lambda: date(2026, 12, 8))
+    chain = ClaudeChain(cli, api, ORDER, budget)
+    result = ask(chain)
+    assert (result.model, result.backend) == ("claude-fable-5-2", "anthropic_api")
+    assert result.attempts == [{"model": "claude-fable-5-2", "backend": "claude_cli", "kind": "quota"}]
+    assert result.cost_usd == 8.0 and budget.spent() == 8.0 and chain.api_calls == 1
+    # Second call: the subscription is not asked again for the model whose quota is gone.
+    ask(chain)
+    assert cli.calls == ["claude-fable-5-2"] and budget.spent() == 16.0
+    # The monthly cap is reached now: the API is not used, the next model on the subscription is.
+    third = ask(chain)
+    assert (third.model, third.backend) == ("claude-opus-5-5", "claude_cli")
+    assert third.attempts[0]["backend"] == "anthropic_api_cap"
+    assert "월 상한" in src_llm.describe_attempts(third.attempts, third.model, third.backend)
+    # A new month starts with a fresh allowance.
+    assert ApiBudget(tmp_path / "api_spend.json", 10.0, PRICES, today=lambda: date(2027, 1, 4)).allows()
+
+
+def test_model_order_and_total_failure():
+    cli = FlakyBackend("claude_cli", {"claude-fable-5-2": "timeout", "claude-opus-5-5": "other"})
+    result = ask(ClaudeChain(cli, None, ORDER))
+    assert result.model == "claude-sonnet-5-5" and [item["kind"] for item in result.attempts] == ["timeout", "other"]
+    # Everyday analysis starts from Opus and never climbs up to Fable.
+    assert ask(ClaudeChain(FlakyBackend("claude_cli", {"claude-opus-5-5": "quota"}), None, ORDER),
+               "claude-opus-5-5").model == "claude-sonnet-5-5"
+    # Expired login: the CLI is tried once, then only the API answers.
+    cli = FlakyBackend("claude_cli", {name: "auth" for name in ORDER})
+    api = FlakyBackend("anthropic_api", {"claude-fable-5-2": "quota"})
+    chain = ClaudeChain(cli, api, ORDER)
+    assert ask(chain).backend == "anthropic_api" and cli.calls == ["claude-fable-5-2"]
+    with pytest.raises(LLMError) as caught:
+        ask(ClaudeChain(FlakyBackend("claude_cli", {name: "quota" for name in ORDER}), None, ORDER))
+    assert caught.value.kind == "quota" and caught.value.reason_ko == "한도 초과"
+
+
+def test_api_key_can_be_read_from_another_tools_env_file(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text("OTHER=1\nexport ANTHROPIC_HERMES_KEY='sk-test-value'\n", encoding="utf-8")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CHANGE_REPORT_API_KEY_FILE", str(env_file))
+    monkeypatch.setenv("CHANGE_REPORT_API_KEY_NAME", "ANTHROPIC_HERMES_KEY")
+    assert Settings.from_env().anthropic_api_key == "sk-test-value"
+    assert env_file.read_text(encoding="utf-8").startswith("OTHER=1")  # read-only
+    monkeypatch.setenv("CHANGE_REPORT_API_KEY_FILE", str(tmp_path / "missing"))
+    assert Settings.from_env().anthropic_api_key == ""
+
+
+def test_codex_cli_backend_uses_chatgpt_login_and_reads_last_message(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(argv=argv, env=kwargs["env"], prompt=kwargs["input"], timeout=kwargs["timeout"])
+        path = argv[argv.index("--output-last-message") + 1]
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('설명 없이 답합니다.\n{"result": "지지"}')
+        return FakeCompleted("", 0)
+
+    schema = {"type": "object", "properties": {"result": {"type": "string", "enum": ["지지", "반박"]}},
+              "required": ["result"]}
+    llm = CodexCliLLM("codex", run=fake_run, timeout=77)
+    result = llm.complete_json(role="joker", model="top-model", system="SYS", user="USER", schema=schema)
+    assert result.data == {"result": "지지"} and result.backend == "codex_cli"
+    assert "OPENAI_API_KEY" not in seen["env"] and seen["timeout"] == 77
+    assert seen["argv"][-3:] == ["--model", "top-model", "-"] and "read-only" in seen["argv"]
+    assert seen["prompt"].startswith("SYS") and '"enum"' in seen["prompt"]
+
+    def bad_answer(argv, **kwargs):
+        path = argv[argv.index("--output-last-message") + 1]
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('{"result": "몰라요"}')
+        return FakeCompleted("", 0)
+
+    with pytest.raises(LLMError):
+        CodexCliLLM("codex", run=bad_answer).complete_json(role="j", model="", system="s", user="u", schema=schema)
+
+    class Limited:
+        stdout, stderr, returncode = "", "You've hit your usage limit", 1
+
+    with pytest.raises(LLMError) as caught:
+        CodexCliLLM("codex", run=lambda *a, **k: Limited()).complete_json(
+            role="j", model="", system="s", user="u", schema=schema
+        )
+    assert caught.value.kind == "quota"
+
+
+def test_hermes_backend_parses_openai_style_answer():
+    seen = {}
+
+    def post(url, json=None, headers=None, timeout=None):
+        seen.update(url=url, json=json, headers=headers)
+        body = {"model": "glm", "choices": [{"message": {"content": "```json\n{\"candidates\": []}\n```"}}]}
+        return FakeResponse(payload=body)
+
+    llm = HermesLLM("http://127.0.0.1:8642/v1/", "local-key", http_post=post)
+    result = llm.complete_json(
+        role="hermes_extract", model="hermes-agent", system="s", user="u", schema=prompts.HERMES_EXTRACT_SCHEMA
+    )
+    assert result.data == {"candidates": []} and result.model == "glm"
+    assert seen["url"] == "http://127.0.0.1:8642/v1/chat/completions"
+    assert seen["headers"] == {"Authorization": "Bearer local-key"}
+    with pytest.raises(LLMError) as caught:
+        HermesLLM("http://x", http_post=lambda *a, **k: FakeResponse(status_code=429)).complete_json(
+            role="r", model="m", system="s", user="u", schema={}
+        )
+    assert caught.value.kind == "quota"
+
+
+def test_all_claude_paths_failing_still_sends_facts_and_reanalyzes_next_day(tmp_path):
+    post = RecordingPost()
+    outcome = run_once(tmp_path, post, llm=ScriptedLLM({"analyst": LLMError("limit", "quota")}))
+    assert outcome.status == "sent"
+    assert "AI 분석 미실행(한도 초과)" in post.payloads[1]["text"] and "+10.00%[E4]" in post.payloads[1]["text"]
+    assert "삼성전자: <b>보류</b> · AI 분석 미실행" in post.payloads[0]["text"]
+    record = next(Store(tmp_path).iter_records())
+    assert record["scoring"]["scored"] is False and record["analysis"]["method"] == "failed"
+    # Next day is quiet on its own, but the skipped analysis is made up.
+    llm = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())})
+    next_day = run_once(
+        tmp_path, post, now=datetime(2026, 12, 9, 18, 0, tzinfo=KST), llm=llm, spec=fake_spec(change_pct=1.0)
+    )
+    assert "AI 분석 미실행 뒤 재분석" in next_day.analyses[0].triggers and len(llm.calls) == 1
+
+
+# -- quiet days, data gaps, carried verdicts ------------------------------------------
+def test_quiet_day_carries_the_verdict_without_calling_ai(tmp_path):
+    post = RecordingPost()
+    spec = fake_spec(change_pct=1.0)
+    first = run_once(tmp_path, post, spec=spec, llm=ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())}))
+    assert first.analyses[0].triggers == ["유효한 판정 없음"] and not first.analyses[0].big_event
+    quiet_llm = ScriptedLLM({})
+    second = run_once(tmp_path, post, now=datetime(2026, 12, 9, 18, 0, tzinfo=KST), spec=spec, llm=quiet_llm)
+    analysis = second.analyses[0]
+    assert quiet_llm.calls == [] and analysis.carried_over and analysis.verdict == "중립" and not analysis.flipped
+    assert "신규 판정 없음 · 마지막 분석 2026-12-08 · 만료 2027-01-08" in second.messages[0]
+    verdicts = [record for record in Store(tmp_path).iter_records() if record["type"] == "verdict"]
+    assert verdicts[0]["issue"]["carried_over"] is False and verdicts[0]["scoring"]["new_sample"] is True
+    assert verdicts[0]["scoring"]["scored"] is True  # neutral is scored
+    assert verdicts[0]["scoring"]["start_session"] == "2026-12-09"
+    assert verdicts[0]["sent_verdict"]["probability_20d"] == 0.5 and verdicts[0]["claude_draft"]["outlook_20d"] == "비슷함"
+    carried = verdicts[1]
+    assert carried["issue"]["issue_id"] == verdicts[0]["issue"]["issue_id"] and carried["issue"]["carried_over"] is True
+    assert carried["scoring"]["new_sample"] is False and carried["weights"]["joker"] == 0
+    # After the expiry date the stock is analyzed again even on a quiet day.
+    late_llm = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())})
+    third = run_once(tmp_path, post, now=datetime(2027, 1, 11, 18, 0, tzinfo=KST), spec=spec, llm=late_llm, force=True)
+    assert third.analyses[0].triggers == ["이전 판정 만료"] and len(late_llm.calls) == 1
+
+
+def gap_spec(price_status=DataStatus.OK, disclosure_status=DataStatus.NO_EVENT, change_pct=1.0):
+    def disclosure(topic, security, ctx):
+        return FetchResult(topic=topic.value, status=disclosure_status, provider="fake")
+
+    spec = fake_spec(change_pct=change_pct)
+    spec.providers = [
+        StaticProvider(
+            "fake",
+            {
+                Topic.PRICE: price_answer(change_pct, price_status),
+                Topic.INDEX: price_answer(1.0),
+                Topic.DISCLOSURE: disclosure,
+                Topic.MARKET_ALERT: no_event,
+            },
+        )
+    ]
+    return spec
+
+
+def test_failed_collection_is_a_data_gap_not_a_quiet_day(tmp_path):
+    post = RecordingPost()
+    llm = ScriptedLLM({})
+    outcome = run_once(tmp_path, post, spec=gap_spec(price_status=DataStatus.FETCH_FAILED), llm=llm)
+    analysis = outcome.analyses[0]
+    assert llm.calls == [] and (analysis.day_level, analysis.verdict, analysis.missing) == ("gap", "보류", ["시세"])
+    assert "삼성전자: <b>보류</b> · 자료 누락(시세)" in outcome.messages[0]
+    assert "조용한 날로 보지 않음" in outcome.messages[1]
+    record = next(Store(tmp_path).iter_records())
+    assert record["scoring"]["scored"] is False  # a hold is never scored
+    # A valid verdict plus a failed disclosure lookup: carried, but flagged as a gap, and re-checked next day.
+    tmp2 = tmp_path / "second"
+    run_once(tmp2, post, spec=gap_spec(), llm=ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())}))
+    flagged = run_once(
+        tmp2, post, now=datetime(2026, 12, 9, 18, 0, tzinfo=KST), llm=ScriptedLLM({}),
+        spec=gap_spec(disclosure_status=DataStatus.FETCH_FAILED),
+    )
+    assert flagged.analyses[0].day_level == "gap" and flagged.analyses[0].carried_over
+    assert "자료 누락(공시) · 이전 판정 유지" in flagged.messages[0]
+    recheck = ScriptedLLM({"analyst": analyst_answer("중립", key_cards=())})
+    after = run_once(tmp2, post, now=datetime(2026, 12, 10, 18, 0, tzinfo=KST), llm=recheck, spec=gap_spec())
+    assert after.analyses[0].triggers == ["자료 누락 뒤 재확인"] and len(recheck.calls) == 1
+
+
+def test_big_event_day_uses_the_higher_model():
+    settings = Settings()
+    for change, model in ((10.0, settings.big_event_model), (4.0, settings.analysis_model)):
+        spec = fake_spec(change_pct=change)
+        deck = collect(spec, make_ctx())
+        llm = ScriptedLLM({"analyst": analyst_answer()})
+        day = triage(settings, deck, spec.securities[0], TRADE_DATE)
+        StockAnalyzer(spec, settings, llm, UsageLedger()).analyze(spec.securities[0], deck, TRADE_DATE, "", day)
+        assert day.level == "active" and llm.calls[0]["model"] == model
+
+
+def test_provider_fallback_is_recorded_and_shown(tmp_path):
+    spec = fake_spec()
+    primary = StaticProvider("primary", {Topic.PRICE: price_answer(status=DataStatus.FETCH_FAILED)}, group="px")
+    backup = StaticProvider("backup", {Topic.PRICE: price_answer(10.0)}, group="px")
+    spec.providers = [primary, backup] + [
+        StaticProvider("rest", {Topic.INDEX: price_answer(1.0), Topic.DISCLOSURE: no_event, Topic.MARKET_ALERT: no_event})
+    ]
+    outcome = run_once(tmp_path, RecordingPost(), spec=spec)
+    assert primary.calls and backup.calls and "로 대체 수집)" in outcome.messages[1]
+    # (the canned answers all report themselves as provider "fake")
+    assert next(Store(tmp_path).iter_records())["data_status"]["price"]["fallback_from"] == "fake"
+
+
+# -- joker ----------------------------------------------------------------------------
+ORIGINAL = "제 1 조 (목적) 본 계약의 공급 금액은 1,234,567 백만원 이며 계약 기간은 내년 말까지 이다. 발행 주식 수 50,000 주."
+
+
+class FilingProvider(StaticProvider):
+    def original_text(self, card):
+        return self._original
+
+
+def filing_spec(original=ORIGINAL):
+    def filing(topic, security, ctx):
+        card = EvidenceCard(
+            security=security.key, topic=topic.value, metric="disclosure:20261208000001", label="삼성전자 공시(공급계약)",
+            unit="EVENT", kind="event", text="단일판매ㆍ공급계약체결", as_of=ctx.trade_date.isoformat(), source="filings",
+            doc_id="20261208000001", important=True, published_at=ctx.trade_date.isoformat(),
+            published_precision="date",
+        )
+        return FetchResult(topic=topic.value, status=DataStatus.OK, provider="filings", cards=[card])
+
+    spec = fake_spec(change_pct=1.0)
+    provider = FilingProvider(
+        "filings",
+        {
+            Topic.PRICE: price_answer(1.0), Topic.INDEX: price_answer(1.0),
+            Topic.DISCLOSURE: filing, Topic.MARKET_ALERT: no_event,
+        },
+    )
+    provider._original = original
+    spec.providers = [provider]
+    return spec
+
+
+def strong_answer():
+    return analyst_answer(
+        key_cards=("E5",), confidence="높음", changes=[stmt("새 공급계약 공시 {E5}가 나왔다.", E5="none")]
+    )
+
+
+def joker_answer(result, quote="공급 금액은 1,234,567 백만원"):
+    return {"result": result, "card_id": "E5", "source_location": "제1조", "quote": quote, "affected_claim": "1"}
+
+
+def joker_run(tmp_path, joker_llm, post=None, **overrides):
+    settings = Settings(
+        data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", hermes_enabled=False, **overrides
+    )
+    settings.codex_bin = "definitely-not-installed-codex"
+    # This week's blind audit is already done, so these runs only exercise the event check.
+    JokerBudget(tmp_path / "joker_budget.json", 2, 4).record("audit", PREV_DATE, "KR:005930", ok=True)
+    return run_once(
+        tmp_path, post or RecordingPost(), settings=settings, spec=filing_spec(),
+        llm=ScriptedLLM({"analyst": strong_answer()}), joker_llm=joker_llm,
+    )
+
+
+def test_joker_agreement_never_raises_confidence(tmp_path):
+    joker = ScriptedLLM({"joker_verify": joker_answer("지지")})
+    outcome = joker_run(tmp_path, joker)
+    analysis = outcome.analyses[0]
+    assert (analysis.verdict, analysis.confidence, analysis.outlook_20d) == ("상승", "높음", "높음")
+    assert analysis.joker["result"] == "지지" and analysis.joker["trigger"] == "강한 결론이 독립 출처 한 곳에 의존"
+    assert "이의 없음(확신도는 올리지 않음)" in outcome.messages[1]
+    # The joker sees the claim and the original, not the verdict.
+    prompt = joker.calls[0]["user"]
+    assert "1,234,567 백만원" in prompt and "새 공급계약 공시" in prompt and "상승" not in prompt
+    record = next(Store(tmp_path).iter_records())
+    assert record["joker_opinion"]["quote_verified"] is True and record["claude_draft"]["verdict"] == "상승"
+    assert record["sent_verdict"]["verdict"] == "상승" and record["sent_verdict"]["probability_20d"] == 0.65
+
+
+def test_verified_refutation_drops_the_card_and_rules_run_again(tmp_path):
+    outcome = joker_run(tmp_path, ScriptedLLM({"joker_verify": joker_answer("반박")}))
+    analysis = outcome.analyses[0]
+    assert (analysis.verdict, analysis.key_cards, analysis.changes) == ("보류", [], [])
+    assert any("E5 카드를 빼고 같은 규칙으로 다시 계산" in note for note in analysis.adjustments)
+    assert any("핵심 근거" in note for note in analysis.adjustments) and analysis.joker["excluded_card"] == "E5"
+    record = next(Store(tmp_path).iter_records())
+    assert (record["claude_draft"]["verdict"], record["sent_verdict"]["verdict"]) == ("상승", "보류")
+
+
+def test_unverified_refutation_only_marks_a_split(tmp_path):
+    joker = ScriptedLLM({"joker_verify": joker_answer("반박", quote="원문에 없는 지어낸 구절입니다")})
+    analysis = joker_run(tmp_path, joker).analyses[0]
+    assert (analysis.verdict, analysis.confidence, analysis.opinion_split) == ("상승", "높음", True)
+    assert any("의견 갈림" in note for note in analysis.adjustments)
+
+
+def test_joker_failure_or_missing_joker_still_sends(tmp_path):
+    post = RecordingPost()
+    outcome = joker_run(tmp_path, ScriptedLLM({"joker_verify": LLMError("limit", "quota")}), post)
+    assert outcome.status == "sent" and outcome.analyses[0].verdict == "상승"
+    assert outcome.analyses[0].joker == {
+        "status": "not_run", "trigger": "강한 결론이 독립 출처 한 곳에 의존", "card_id": "E5", "sample_source": "event",
+        "reason": "한도 초과",
+    }
+    assert "조커 미실행(한도 초과)" in post.payloads[1]["text"] and "이의 없음" not in post.payloads[1]["text"]
+    budget = JokerBudget(tmp_path / "joker_budget.json", 2, 4)
+    assert budget.used(TRADE_DATE, "event") == (1, 1)  # a failed call still counts
+    missing = joker_run(tmp_path / "none", None)
+    assert missing.status == "sent" and missing.analyses[0].joker["reason"] == "조커 실행 파일 없음"
+
+
+def test_joker_budget_per_day_and_week(tmp_path):
+    budget = JokerBudget(tmp_path / "joker_budget.json", 2, 4)
+    monday, tuesday, friday = date(2026, 12, 7), date(2026, 12, 8), date(2026, 12, 11)
+    assert budget.refusal("event", monday) == ""
+    budget.record("event", monday, "KR:005930", ok=True)
+    budget.record("event", monday, "KR:000660", ok=False)
+    assert budget.refusal("event", monday) == "하루 상한 도달"
+    # Two weekly slots stay reserved for the blind audit and the common-risk check.
+    assert "주간 상한" in budget.refusal("event", tuesday)
+    assert budget.refusal("audit", tuesday) == "" and budget.refusal("common_risk", friday) == ""
+    budget.record("audit", tuesday, "KR:005930", ok=True)
+    assert budget.refusal("audit", friday) == "이번 주에 이미 실행"
+    budget.record("common_risk", friday, "KR:MARKET", ok=True)
+    assert budget.refusal("event", friday) == "주간 상한 도달"
+    assert budget.refusal("event", date(2026, 12, 14)) == ""  # new week
+    # Budget exhausted: the report says the joker did not run.
+    spent = JokerBudget(tmp_path / "run" / "joker_budget.json", 2, 4)
+    spent.record("event", TRADE_DATE, "x", ok=True)
+    spent.record("event", TRADE_DATE, "y", ok=True)
+    joker = ScriptedLLM({"joker_verify": joker_answer("지지")})
+    outcome = joker_run(tmp_path / "run", joker)
+    assert joker.calls == [] and outcome.analyses[0].joker["reason"] == "하루 상한 도달"
+    assert outcome.status == "sent"
+
+
+def test_weekly_blind_audit_and_common_risk_are_recorded_not_applied(tmp_path):
+    joker = ScriptedLLM(
+        {
+            "joker_audit": {"outlook_5d": "낮음", "outlook_20d": "낮음", "key_cards": ["E4"]},
+            "joker_common_risk": {
+                "common_risk": "있음", "shared_cards": ["E2"],
+                "summary": [stmt("지수 움직임 {E2}에 함께 기대고 있습니다.", E2="up"), stmt("숫자 100을 직접 씀", E2="none")],
+            },
+        }
+    )
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", hermes_enabled=False)
+    outcome = run_once(
+        tmp_path, RecordingPost(), settings=settings, joker_llm=joker,
+        now=datetime(2026, 12, 11, 18, 0, tzinfo=KST),  # Friday: last session of the week
+    )
+    assert outcome.analyses[0].verdict == "상승"  # the audit's opposite view changes nothing
+    audit_prompt = next(call["user"] for call in joker.calls if call["role"] == "joker_audit")
+    assert "상승" not in audit_prompt and "방송" not in audit_prompt
+    assert "주간 공통 위험 점검(조커)</b>: 있음" in outcome.messages[0]
+    assert "+1.00%[E2]에 함께 기대고" in outcome.messages[0] and "숫자 100" not in outcome.messages[0]
+    records = {record["type"]: record for record in Store(tmp_path).iter_records()}
+    assert records["blind_audit"]["sample_source"] == "random" and records["blind_audit"]["outlook_20d"] == "낮음"
+    assert records["common_risk"]["common_risk"] == "있음"
+
+
+# -- hermes -----------------------------------------------------------------------------
+def test_hermes_candidates_become_cards_only_after_matching_the_original(tmp_path):
+    good = {"label": "공급 금액", "value_text": "1,234,567", "unit": "백만원", "quote": "공급 금액은 1,234,567 백만원"}
+    assert verify_candidate(good, ORIGINAL) == 1_234_567_000_000.0
+    for change in (
+        {"value_text": "9,999,999"},  # digits not in the quote
+        {"quote": "공급 금액은 1,234,567 억원 이라고 한다"},  # quote not in the original
+        {"unit": "억원"},  # unit not in the quote or the table header
+        {"label": "금액 1,234"},  # the label must not carry numbers
+    ):
+        assert verify_candidate({**good, **change}, ORIGINAL) is None
+
+    hermes = ScriptedLLM(
+        {
+            "hermes_extract": {"candidates": [good, {**good, "value_text": "7"}]},
+            "hermes_shadow": {"outlook_5d": "낮음", "outlook_20d": "매우 낮음", "key_cards": []},
+        }
+    )
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off")
+    llm = ScriptedLLM({"analyst": analyst_answer(key_cards=("E6",), changes=[stmt("공급 금액은 {E6}이다.", E6="none")])})
+    outcome = run_once(tmp_path, RecordingPost(), settings=settings, spec=filing_spec(), llm=llm, hermes_llm=hermes)
+    assert "E6 | 삼성전자 공시 본문 · 공급 금액 | 1,234,567,000,000원" in llm.calls[0]["user"]
+    assert "허비서 추출" in llm.calls[0]["user"] and "E7" not in llm.calls[0]["user"]
+    assert "공급 금액은 1,234,567,000,000원[E6]이다." in outcome.messages[1]
+    record = next(Store(tmp_path).iter_records())
+    # The shadow verdict is recorded with weight zero and never reaches Claude or the verdict.
+    assert record["baselines"]["glm_shadow"] == {
+        "status": "done", "weight": 0, "model": "hermes-agent", "outlook_5d": "낮음", "outlook_20d": "매우 낮음",
+    }
+    assert record["sent_verdict"]["verdict"] == "상승" and "매우 낮음" not in llm.calls[0]["user"]
+
+
+def test_hermes_down_is_noted_and_report_still_goes_out(tmp_path):
+    hermes = ScriptedLLM({"hermes_shadow": LLMError("refused", "unavailable")})
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off")
+    outcome = run_once(tmp_path, RecordingPost(), settings=settings, hermes_llm=hermes)
+    assert outcome.status == "sent" and "허비서 미실행(실행 불가)" in outcome.messages[0]
+    assert next(Store(tmp_path).iter_records())["baselines"]["glm_shadow"]["status"] == "not_run"
+
+
+def test_momentum_baseline_is_a_rule_only_verdict():
+    assert momentum_baseline(5.0, 1.0)["verdict"] == "상승" and momentum_baseline(-2.0, 1.0)["verdict"] == "하락"
+    assert momentum_baseline(None, 1.0)["status"] == "not_run"

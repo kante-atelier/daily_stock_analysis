@@ -58,6 +58,13 @@ class MarketSpec:
     def previous_session(self, day: date) -> date:
         return _calendar(self.calendar).previous_session(day.isoformat()).date()
 
+    def next_session(self, day: date) -> date:
+        return _calendar(self.calendar).next_session(day.isoformat()).date()
+
+    def session_offset(self, day: date, count: int) -> date:
+        """The session ``count`` sessions after ``day`` (a session)."""
+        return _calendar(self.calendar).session_offset(day.isoformat(), count).date()
+
     def last_session_on_or_before(self, day: date) -> date:
         return day if self.is_session(day) else _calendar(self.calendar).date_to_session(
             day.isoformat(), direction="previous"

@@ -8,6 +8,7 @@ the same news is not counted twice.
 
 from __future__ import annotations
 
+import html
 import io
 import logging
 import re
@@ -78,7 +79,7 @@ def split_correction(title: str) -> Tuple[bool, str]:
 class DartProvider(Provider):
     name = "OpenDART"
     rights = UsageRights(
-        redistribute=ALLOWED, basis="금융감독원 전자공시 공개 API. 공시 제목·접수번호·링크만 사용"
+        redistribute=ALLOWED, basis="금융감독원 전자공시 공개 API. 공시 제목·접수번호·링크를 쓰고, 본문은 원문 대조에만 사용"
     )
 
     def __init__(self, api_key: str, http_get: Optional[HttpGet] = None):
@@ -87,6 +88,31 @@ class DartProvider(Provider):
 
     def supports(self, topic: Topic) -> bool:
         return topic == Topic.DISCLOSURE
+
+    # -- original document -----------------------------------------------------
+    def original_text(self, card: EvidenceCard) -> Optional[str]:
+        """Plain text of the filing body (document.xml), tags removed."""
+        if not self._key or not card.doc_id:
+            return None
+        try:
+            response = self._get(
+                f"{API_BASE}/document.xml", params={"crtfc_key": self._key, "rcept_no": card.doc_id}, timeout=60
+            )
+            response.raise_for_status()
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                parts = [archive.read(name) for name in sorted(archive.namelist())]
+        except Exception as exc:  # bad key answers with an error document instead of a zip
+            logger.warning("DART document fetch failed: %s", type(exc).__name__)
+            return None
+        texts = []
+        for raw in parts:
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                body = raw.decode("cp949", errors="replace")
+            texts.append(html.unescape(re.sub(r"<[^>]+>", " ", body)))
+        text = re.sub(r"[ \t\r\f\v]+", " ", "\n".join(texts))
+        return re.sub(r"\n\s*\n+", "\n", text).strip() or None
 
     # -- corp code -----------------------------------------------------------
     def _corp_code(self, stock_code: str, ctx: RunContext) -> str:

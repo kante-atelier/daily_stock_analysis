@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Callable, List, Optional
 
 import requests
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 API_URL = "https://api.telegram.org/bot{token}/sendMessage"
 MAX_CHARS = 4000  # Telegram limit is 4096; keep headroom
 TIMEOUT = 20
+RETRY_WAITS = (2.0, 6.0)  # seconds between the three attempts for one message
 
 
 def split_message(text: str, limit: int = MAX_CHARS) -> List[str]:
@@ -38,10 +40,17 @@ def split_message(text: str, limit: int = MAX_CHARS) -> List[str]:
 
 
 class TelegramSender:
-    def __init__(self, bot_token: str, chat_id: str, http_post: Optional[Callable[..., Any]] = None):
+    def __init__(
+        self,
+        bot_token: str,
+        chat_id: str,
+        http_post: Optional[Callable[..., Any]] = None,
+        sleep: Optional[Callable[[float], None]] = None,
+    ):
         self._token = bot_token
         self._chat_id = chat_id
         self._post = http_post or requests.post
+        self._sleep = sleep or time.sleep
 
     @property
     def configured(self) -> bool:
@@ -49,14 +58,22 @@ class TelegramSender:
 
     def send(self, messages: List[str]) -> bool:
         """Send HTML messages in order. Returns True only if all were accepted."""
+        return not self.send_pending(messages)
+
+    def send_pending(self, messages: List[str]) -> List[str]:
+        """Send in order and return what is still unsent (empty list = all delivered).
+
+        Stops at the first message that fails after its retries, so a later
+        resend continues from there and the order is kept.
+        """
+        chunks = [chunk for message in messages for chunk in split_message(message)]
         if not self.configured:
             logger.warning("Telegram is not configured; report not sent")
-            return False
-        ok = True
-        for message in messages:
-            for chunk in split_message(message):
-                ok = self._send_one(chunk) and ok
-        return ok
+            return chunks
+        for index, chunk in enumerate(chunks):
+            if not self._send_one(chunk):
+                return chunks[index:]
+        return []
 
     def _send_one(self, text: str) -> bool:
         payload = {
@@ -65,12 +82,24 @@ class TelegramSender:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        try:
-            response = self._post(API_URL.format(token=self._token), json=payload, timeout=TIMEOUT)
-            if response.status_code == 200 and response.json().get("ok"):
-                return True
-            # Never log the URL: it contains the bot token.
-            logger.error("Telegram rejected a message: HTTP %s", response.status_code)
-        except Exception as exc:
-            logger.error("Telegram send failed: %s", type(exc).__name__)
+        for attempt in range(len(RETRY_WAITS) + 1):
+            wait = RETRY_WAITS[attempt] if attempt < len(RETRY_WAITS) else None
+            try:
+                response = self._post(API_URL.format(token=self._token), json=payload, timeout=TIMEOUT)
+                if response.status_code == 200 and response.json().get("ok"):
+                    return True
+                # Never log the URL: it contains the bot token.
+                logger.error("Telegram rejected a message: HTTP %s", response.status_code)
+                if response.status_code == 429 and wait is not None:
+                    try:
+                        wait = max(wait, float(response.json().get("parameters", {}).get("retry_after", 0)))
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+                elif 400 <= response.status_code < 500:
+                    return False  # a malformed message will not get better by retrying
+            except Exception as exc:
+                logger.error("Telegram send failed: %s", type(exc).__name__)
+            if wait is None:
+                break
+            self._sleep(min(wait, 60.0))
         return False

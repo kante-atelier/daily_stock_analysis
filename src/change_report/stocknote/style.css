@@ -1,5 +1,6 @@
 /* Skeleton style for 멀린 주식노트. 서당 will replace this with the final design. */
-@page { size: 120mm 200mm; margin: 9mm 8mm 10mm 8mm; }
+/* iPad mini first (screen about 2:3); also read on iPad Pro and iPhone. */
+@page { size: 134mm 204mm; margin: 9mm 9mm 10mm 9mm; }
 * { box-sizing: border-box; }
 body { font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
        font-size: 9.4pt; line-height: 1.55; color: #1d1f23; margin: 0; word-break: keep-all; }

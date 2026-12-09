@@ -1708,6 +1708,19 @@ def test_notion_parent_accepts_a_pasted_link():
     assert notion_page_id("") == ""
 
 
+def test_correction_excerpt_stops_before_the_cover_page():
+    from src.change_report.event_cards import correction_excerpt
+
+    insider = ("정정사항 항 목 정정사유 정 정 전 정 정 후 3. 특정증권등의 소유상황 보고사유 단순 오기 "
+               "주식매수청구권 행사(+) 주식매수선택권(+) 임원ㆍ주요주주 특정증권등 소유상황보고서 증권선물위원회 귀중 "
+               "보고의무발생일 : 2026년 12월 07일 보고자 : 홍길동 생년월일 680110 주소 경기도")
+    excerpt = correction_excerpt(insider)
+    assert excerpt.startswith("정정사항") and "주식매수선택권(+)" in excerpt
+    assert "680110" not in excerpt and "홍길동" not in excerpt and "귀중" not in excerpt
+    issue = "정정사항 항 목 정정사유 정 정 전 정 정 후 9. 납입일 2026년 12월 23일 2026년 12월 30일 주요사항보고서 금융위원회 귀중 2026 년"
+    assert correction_excerpt(issue).endswith("2026년 12월 30일 주요사항보고서 금융위원회")
+
+
 def test_feed_times_are_always_timezone_aware():
     # 매일경제 writes "+09:00"; email.utils alone returns a naive time, which crashed the comparison.
     mk = note_news._parse_time("Thu, 10 Dec 2026 00:09:38 +09:00")

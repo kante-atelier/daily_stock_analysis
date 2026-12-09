@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 MAX_EXCERPT_CHARS = 500
 _CORRECTION_MARKERS = ("정정사항", "정정 사항", "정정전", "정정 전")
+# First words of the cover page / reporter block after the 정정사항 table.
+_EXCERPT_END_RE = re.compile(r"귀중|※|보고자\s*:|보고의무발생일|생년월일|주소\s*\(")
 STATE_KEY = "financial_background"
 
 
@@ -37,7 +39,13 @@ def correction_excerpt(original: str) -> str:
             break
     if start < 0:
         return ""
-    return re.sub(r"\s+", " ", original[start:start + MAX_EXCERPT_CHARS * 2]).strip()[:MAX_EXCERPT_CHARS]
+    window = original[start:start + MAX_EXCERPT_CHARS * 2]
+    # The 정정사항 table ends where the cover page starts. Stop there: the cover of an insider
+    # ownership report carries the reporter's birth date and address (seen on real filings).
+    ends = [found.start() for found in (_EXCERPT_END_RE.search(window, len(marker)),) if found]
+    if ends:
+        window = window[:ends[0]]
+    return re.sub(r"\s+", " ", window).strip()[:MAX_EXCERPT_CHARS]
 
 
 def add_correction_cards(spec: MarketSpec, deck: EvidenceDeck) -> None:

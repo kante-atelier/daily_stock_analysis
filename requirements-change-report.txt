@@ -8,3 +8,4 @@ yfinance>=0.2.0
 anthropic>=1.0.0
 python-dotenv>=1.0.0
 playwright>=1.40.0  # 주식노트 PDF (optional at runtime: without it the text report is sent)
+youtube-transcript-api>=1.2.0  # 방송 자막(있으면 영상 대신 자막을 Gemini에 보냄, 약 10배 저렴)

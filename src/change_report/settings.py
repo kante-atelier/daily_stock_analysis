@@ -148,6 +148,7 @@ class Settings:
     broadcast_max_checks: int = 3
     broadcast_daily_minutes: int = 300
     broadcast_max_video_minutes: int = 120
+    broadcast_monthly_tokens: int = 3_000_000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -210,4 +211,5 @@ class Settings:
             broadcast_max_checks=max(0, _env_int("BROADCAST_MAX_CHECKS", 3)),
             broadcast_daily_minutes=max(10, _env_int("BROADCAST_DAILY_MINUTES", 300)),
             broadcast_max_video_minutes=max(10, _env_int("BROADCAST_MAX_VIDEO_MINUTES", 120)),
+            broadcast_monthly_tokens=max(0, _env_int("BROADCAST_MONTHLY_TOKENS", 3_000_000)),
         )

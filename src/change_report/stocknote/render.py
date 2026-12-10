@@ -190,6 +190,8 @@ def _broadcast_pages(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term
         parts = [f'<section class="page broadcast program"><h2>{_e(program["program"])}</h2>',
                  f'<p class="small">{_e(program["channel"])} · <a href="{html.escape(program["url"], quote=True)}">'
                  f'{_e(program["title"])}</a> · {_e(program["published"][11:16])} 업로드</p>']
+        if program.get("source") == "자막":
+            parts.append('<p class="small">자막으로 정리했습니다(화면 차트는 보지 않음).</p>')
         if program.get("clipped_minutes"):
             parts.append(f'<p class="small">앞부분 {program["clipped_minutes"]}분만 분석</p>')
         if program.get("speakers"):

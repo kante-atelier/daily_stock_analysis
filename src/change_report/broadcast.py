@@ -4,8 +4,10 @@
 Runs only after the verdicts are logged and locked. Steps:
 
 1. Follow three chosen programs by their playlist RSS (not whole channels).
-2. Send each new video URL to Gemini (sound + sampled frames) and get a
-   structured summary: outlook, claims with basis/condition/counter-view,
+2. Send each new video URL to Gemini (sound + sampled frames; the YouTube URL
+   feature is a no-charge preview). If that fails or the daily minutes are
+   used up, the Korean captions are sent as text instead (billed, capped per
+   month). Either way Gemini returns a structured summary: outlook, claims with basis/condition/counter-view,
    mentions, promising picks, warnings, numbers to check, video times.
 3. Code ties mentions to the watchlist, keeps a ledger of picks so repeated
    mentions over two weeks can be counted (with the price move since the first
@@ -58,7 +60,12 @@ CHECK_VERDICTS = ("근거 맞음", "일부 맞음", "근거 확인 안 됨", "�
 CHECK_LABEL = "🤖 AI 확인 의견"
 NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
-GEMINI_PROMPT = """당신은 한국 주식 방송을 정리하는 기록 담당입니다. 이 영상(음성과 화면 모두)을 보고 아래 JSON만 출력하세요.
+TRANSCRIPT_LEAD = """아래는 유튜브 주식 방송의 한국어 자막입니다. 줄 앞의 [시각]이 영상 시각입니다.
+화면은 볼 수 없으므로 charts에는 자막에서 화면 자료를 직접 언급한 것만 적고, 출연자 소속은 자막에 나온 경우만 적습니다.
+
+"""
+TRANSCRIPT_LINE_SECONDS = 30
+GEMINI_PROMPT = """당신은 한국 주식 방송을 정리하는 기록 담당입니다. 이 방송을 보고 아래 JSON만 출력하세요.
 
 규칙
 - 방송에서 실제로 나온 내용만 씁니다. 모르면 빈 문자열이나 빈 목록으로 둡니다.
@@ -250,6 +257,48 @@ def parse_gemini(payload: Dict[str, Any]) -> Dict[str, Any]:
     return clean_analysis(data)
 
 
+def format_transcript(snippets: List[Tuple[float, str]], limit_seconds: Optional[int] = None) -> str:
+    """Caption snippets -> "[m:ss] text" lines, one per ~30 seconds, cut at the clip limit."""
+    lines: List[str] = []
+    start, words = None, []
+    for at, text in snippets:
+        if limit_seconds and at > limit_seconds:
+            break
+        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not text or text.startswith("["):  # [음악], [박수]
+            continue
+        if start is None:
+            start = at
+        words.append(text)
+        if at - start >= TRANSCRIPT_LINE_SECONDS:
+            lines.append(f"[{_stamp(start)}] {' '.join(words)}")
+            start, words = None, []
+    if words and start is not None:
+        lines.append(f"[{_stamp(start)}] {' '.join(words)}")
+    return "\n".join(lines)
+
+
+def _stamp(seconds: float) -> str:
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
+def default_transcript(video_id: str) -> Optional[List[Tuple[float, str]]]:
+    """Korean captions (uploaded or automatic) or None. Needs youtube-transcript-api."""
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+    except ImportError:
+        logger.info("youtube-transcript-api is not installed; videos are sent to Gemini as video")
+        return None
+    try:
+        fetched = YouTubeTranscriptApi().fetch(video_id, languages=["ko"])
+    except Exception as exc:  # no captions, blocked, layout change
+        logger.info("No captions for %s: %s", video_id, type(exc).__name__)
+        return None
+    return [(float(item.start), str(item.text)) for item in fetched]
+
+
 def watch_page_skip(html: str) -> Tuple[Optional[str], Optional[int]]:
     """(skip reason or None, length in seconds or None) from the public watch page."""
     length = re.search(r'"lengthSeconds":"(\d+)"', html)
@@ -276,6 +325,7 @@ HttpGet = Callable[..., Any]
 HttpPost = Callable[..., Any]
 PriceReader = Callable[[str, str, str], Any]
 CodeResolver = Callable[[str], str]
+TranscriptFetcher = Callable[[str], Optional[List[Tuple[float, str]]]]
 FilingLister = Callable[[str, date], List[Dict[str, str]]]
 
 
@@ -291,6 +341,7 @@ class BroadcastDesk:
     max_checks: int = 3
     daily_minutes: int = 300
     max_video_minutes: int = 120
+    monthly_tokens: int = 3_000_000  # billed caption tokens only; the key is shared with other tools
     video_fps: float = 0.2
     timeout: int = 900
     http_get: Optional[HttpGet] = None
@@ -298,6 +349,7 @@ class BroadcastDesk:
     price_reader: Optional[PriceReader] = None
     resolve_code: Optional[CodeResolver] = None
     list_filings: Optional[FilingLister] = None
+    transcript: Optional[TranscriptFetcher] = None
     notes: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -357,25 +409,40 @@ class BroadcastDesk:
         return found[:MAX_VIDEOS_PER_PROGRAM]
 
     # 2. Gemini
-    def _gemini(self, video_id: str, clip_seconds: Optional[int]) -> Dict[str, Any]:
-        metadata: Dict[str, Any] = {"fps": self.video_fps}
-        if clip_seconds:
-            metadata.update(start_offset="0s", end_offset=f"{int(clip_seconds)}s")
-        body = {
-            "contents": [{"role": "user", "parts": [
-                {"file_data": {"file_uri": WATCH_URL.format(video_id=video_id)}, "video_metadata": metadata},
-                {"text": GEMINI_PROMPT},
-            ]}],
-            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json",
-                                 "mediaResolution": "MEDIA_RESOLUTION_LOW"},
-        }
+    def _gemini(self, video_id: str, clip_seconds: Optional[int], transcript: str = "") -> Tuple[Dict[str, Any], int]:
+        if transcript:
+            parts: List[Dict[str, Any]] = [{"text": TRANSCRIPT_LEAD + transcript}, {"text": GEMINI_PROMPT}]
+        else:
+            metadata: Dict[str, Any] = {"fps": self.video_fps}
+            if clip_seconds:
+                metadata.update(start_offset="0s", end_offset=f"{int(clip_seconds)}s")
+            parts = [{"file_data": {"file_uri": WATCH_URL.format(video_id=video_id)}, "video_metadata": metadata},
+                     {"text": GEMINI_PROMPT}]
+        config: Dict[str, Any] = {"temperature": 0.2, "responseMimeType": "application/json"}
+        if not transcript:
+            config["mediaResolution"] = "MEDIA_RESOLUTION_LOW"
+        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": config}
         response = self._post(GEMINI_URL.format(model=self.gemini_model), json=body, timeout=self.timeout,
                               headers={"x-goog-api-key": self.gemini_api_key, "Content-Type": "application/json"})
         if response.status_code >= 400:
             raise RuntimeError(f"Gemini HTTP {response.status_code}")
-        return parse_gemini(response.json())
+        payload = response.json()
+        tokens = int((payload.get("usageMetadata") or {}).get("totalTokenCount") or 0)
+        return parse_gemini(payload), tokens
 
-    def analyse(self, program: Program, video: Dict[str, Any], budget: Dict[str, int]) -> Optional[Dict[str, Any]]:
+    def _month_usage(self, today: date) -> Dict[str, int]:
+        usage = self._load("usage.json", {})
+        return usage if isinstance(usage, dict) else {}
+
+    def _charge(self, today: date, tokens: int) -> None:
+        usage = self._month_usage(today)
+        month = today.strftime("%Y-%m")
+        usage[month] = int(usage.get(month, 0)) + tokens
+        self._save("usage.json", {key: value for key, value in usage.items() if key >= (today - timedelta(days=400)).strftime("%Y-%m")})
+
+    def analyse(self, program: Program, video: Dict[str, Any], budget: Dict[str, int],
+                today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        today = today or datetime.now(KST).date()
         cached = self._load(f"videos/{video['video_id']}.json", None)
         if cached and cached.get("status") == "ok":
             return cached
@@ -388,19 +455,37 @@ class BroadcastDesk:
             self.notes.append(f"방송 건너뜀: {program.name} 「{video['title']}」 ({skip})")
             return None
         clip_limit = self.max_video_minutes * 60
-        cost = min(length or clip_limit, clip_limit)
-        if budget["used"] + cost > self.daily_minutes * 60:
-            self.notes.append(f"방송 분석 한도(하루 {self.daily_minutes}분)로 건너뜀: {program.name}")
-            return None
-        budget["used"] += cost
         clip = clip_limit if (length is None or length > clip_limit) else None
-        try:
-            analysis = self._gemini(video["video_id"], clip)
-        except Exception as exc:
-            logger.warning("Gemini video analysis failed for %s: %s", video["video_id"], exc)
-            self.notes.append(f"방송 분석 실패: {program.name} 「{video['title']}」")
-            return None
+        analysis, tokens, text = None, 0, ""
+        cost = min(length or clip_limit, clip_limit)
+        if budget["used"] + cost <= self.daily_minutes * 60:
+            # YouTube URL input is a no-charge preview feature (official docs, checked 2026-12-10): try it first.
+            budget["used"] += cost
+            try:
+                analysis, tokens = self._gemini(video["video_id"], clip)
+            except Exception as exc:
+                logger.warning("Gemini video analysis failed for %s: %s", video["video_id"], exc)
+        else:
+            self.notes.append(f"방송 영상 분석 한도(하루 {self.daily_minutes}분)라 자막으로 정리 시도: {program.name}")
+        if analysis is None:
+            # Captions are ordinary billed text tokens: only this path counts toward the monthly cap.
+            if int(self._month_usage(today).get(today.strftime("%Y-%m"), 0)) >= self.monthly_tokens:
+                self.notes.append(f"이번 달 자막 분석 한도({self.monthly_tokens:,}토큰)에 닿아 건너뜀: {program.name}")
+                return None
+            snippets = (self.transcript or default_transcript)(video["video_id"])
+            text = format_transcript(snippets, clip_limit) if snippets else ""
+            if not text:
+                self.notes.append(f"방송 분석 실패: {program.name} 「{video['title']}」")
+                return None
+            try:
+                analysis, tokens = self._gemini(video["video_id"], clip, text)
+            except Exception as exc:
+                logger.warning("Gemini caption analysis failed for %s: %s", video["video_id"], exc)
+                self.notes.append(f"방송 분석 실패: {program.name} 「{video['title']}」")
+                return None
+            self._charge(today, tokens)
         record = {**video, "status": "ok", "program": program.name, "channel": program.channel,
+                  "source": "자막" if text else "영상", "tokens": tokens,
                   "clipped_minutes": self.max_video_minutes if clip else 0, "analysis": analysis}
         self._save(f"videos/{video['video_id']}.json", record)
         return record
@@ -598,7 +683,7 @@ class BroadcastDesk:
             if not videos:
                 self.notes.append(f"오늘 올라온 영상 없음: {program.name}")
             for video in videos:
-                record = self.analyse(program, video, budget)
+                record = self.analyse(program, video, budget, trade_date)
                 if record:
                     records.append(record)
         if not records:
@@ -637,6 +722,7 @@ def _program_view(record: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "program": record["program"], "channel": record.get("channel", ""), "title": record["title"],
         "url": record["url"], "published": record["published"], "clipped_minutes": record.get("clipped_minutes", 0),
+        "source": record.get("source", "영상"),
         "speakers": speakers, "outlook": analysis["outlook"], "sectors": analysis["sectors"],
         "claims": [{**claim, "affiliation": affiliation_of(claim["speaker"], speakers),
                     "link": time_link(video_id, claim["time"])} for claim in analysis["claims"]],
@@ -755,6 +841,7 @@ def build_desk(settings: Any, llm: Any = None, ledger: Any = None) -> BroadcastD
         data_dir=settings.data_dir, gemini_api_key=settings.gemini_api_key, gemini_model=settings.broadcast_model,
         programs=parse_programs(settings.broadcast_programs), llm=llm, claude_model=settings.analysis_model,
         ledger=ledger, max_checks=settings.broadcast_max_checks, daily_minutes=settings.broadcast_daily_minutes,
-        max_video_minutes=settings.broadcast_max_video_minutes, price_reader=_fdr_reader, resolve_code=resolve,
+        max_video_minutes=settings.broadcast_max_video_minutes, monthly_tokens=settings.broadcast_monthly_tokens,
+        price_reader=_fdr_reader, resolve_code=resolve,
         list_filings=filings,
     )

@@ -61,7 +61,8 @@ def gemini_answer(picks=None, mentions=None):
         "warnings": [{"name": "조선", "code": "", "kind": "sector", "speaker": "김장열", "claim": "단기 과열", "time": "40:00"}],
         "numbers_to_check": [{"text": "수주 잔고 11조", "speaker": "김장열", "time": "31:10"}],
     }
-    return {"candidates": [{"content": {"parts": [{"text": json.dumps(data, ensure_ascii=False)}]}}]}
+    return {"candidates": [{"content": {"parts": [{"text": json.dumps(data, ensure_ascii=False)}]}}],
+            "usageMetadata": {"totalTokenCount": 5000}}
 
 
 class FakeWeb:
@@ -99,6 +100,7 @@ PROGRAMS = bc.parse_programs(DEFAULT_PROGRAMS)
 
 
 def make_desk(tmp_path, web, llm=None, **kwargs):
+    kwargs.setdefault("transcript", lambda video_id: None)  # never reach YouTube from tests
     return bc.BroadcastDesk(
         data_dir=tmp_path, gemini_api_key="k", llm=llm, claude_model="claude-opus-5-5", http_get=web.get,
         http_post=web.post, price_reader=closes, resolve_code=lambda name: "", list_filings=lambda code, day: [
@@ -208,3 +210,39 @@ def test_text_and_note_rendering_show_label_and_stay_outside_the_verdict(tmp_pat
     assert "방송이 꼽은 유망 종목·업종" in page and "🤖 AI 확인 의견" in page and "⚠ 근거 숫자 없음" in page
     assert "t=1870s" in page  # video time link for 31:10
     assert "방송에서 나온 말" in _stock_broadcast_box(note["stocks"][0])
+
+
+class VideoFailsWeb(FakeWeb):
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.posts.append(json)
+        if "file_data" in json["contents"][0]["parts"][0]:
+            return Resp(payload={}, status_code=500)
+        return Resp(payload=self.gemini)
+
+
+def test_video_first_and_captions_only_when_video_fails(tmp_path):
+    closing = PROGRAMS[1].playlist_id
+    snippets = [(0.0, "[음악]"), (2.0, "안녕하세요"), (40.0, "반도체 이야기"), (3700.0, "한 시간 뒤")]
+    web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
+    digest = make_desk(tmp_path / "a", web, transcript=lambda vid: snippets).run(DAY, NOW, [SAMSUNG])
+    assert len(web.posts) == 1 and "file_data" in web.posts[0]["contents"][0]["parts"][0]
+    assert digest["programs"][0]["source"] == "영상"
+    assert not (tmp_path / "a" / "broadcast" / "usage.json").exists()  # free preview path is not charged
+
+    web = VideoFailsWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
+    digest = make_desk(tmp_path / "b", web, transcript=lambda vid: snippets).run(DAY, NOW, [SAMSUNG])
+    parts = web.posts[1]["contents"][0]["parts"]
+    assert "[0:02] 안녕하세요 반도체 이야기" in parts[0]["text"] and "[1:01:40] 한 시간 뒤" in parts[0]["text"]
+    assert "음악" not in parts[0]["text"] and "mediaResolution" not in web.posts[1]["generationConfig"]
+    assert digest["programs"][0]["source"] == "자막"
+    assert json.loads((tmp_path / "b" / "broadcast" / "usage.json").read_text())["2026-12"] == 5000
+
+
+def test_monthly_cap_stops_only_the_billed_caption_path(tmp_path):
+    closing = PROGRAMS[1].playlist_id
+    web = VideoFailsWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
+    (tmp_path / "broadcast").mkdir()
+    (tmp_path / "broadcast" / "usage.json").write_text('{"2026-12": 9000000}')
+    digest = make_desk(tmp_path, web, transcript=lambda vid: [(0.0, "자막")]).run(DAY, NOW, [SAMSUNG])
+    assert digest["status"] == "no_videos" and len(web.posts) == 1  # the video try only
+    assert any("이번 달 자막 분석 한도" in note for note in digest["notes"])

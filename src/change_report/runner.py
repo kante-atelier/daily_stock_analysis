@@ -283,7 +283,7 @@ def run(
         for security in spec.securities
     }
     if use_ai and settings.hermes_enabled and hermes.down:
-        ops_notes.append(f"허비서 미실행({hermes.down}): 그림자 판정·본문 값 추출을 건너뜀. 판정에는 영향 없음")
+        ops_notes.append(f"허비서 연결 실패({hermes.down}): 그림자 판정·본문 값 추출을 건너뜀. 판정에는 영향 없음")
 
     # Weekly joker jobs: a blind audit on a hash-drawn day, and a common-risk check at week end.
     audit: Dict[str, Any] = {}

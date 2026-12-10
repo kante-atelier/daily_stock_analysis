@@ -1218,7 +1218,7 @@ def test_hermes_down_is_noted_and_report_still_goes_out(tmp_path):
     hermes = ScriptedLLM({"hermes_shadow": LLMError("refused", "unavailable")})
     settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off")
     outcome = run_once(tmp_path, RecordingPost(), settings=settings, hermes_llm=hermes)
-    assert outcome.status == "sent" and "허비서 미실행(실행 불가)" in outcome.messages[0]
+    assert outcome.status == "sent" and "허비서 연결 실패(접속 주소 응답 없음)" in outcome.messages[0]
     assert next(Store(tmp_path).iter_records())["baselines"]["glm_shadow"]["status"] == "not_run"
 
 

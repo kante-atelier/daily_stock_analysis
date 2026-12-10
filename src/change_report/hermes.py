@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from . import prompts
 from .joker import normalize, quote_in_original
-from .llm import LLMClient, LLMError, UsageLedger
+from .llm import KIND_UNAVAILABLE, LLMClient, LLMError, UsageLedger
 from .models import EvidenceCard, Security
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,9 @@ class HermesDesk:
         except LLMError as exc:
             logger.warning("Hermes call failed: role=%s kind=%s", role, exc.kind)
             if exc.kind != "other":
-                self.down = exc.reason_ko  # unreachable / login / quota: stop asking in this run
+                # Unreachable / login / quota: stop asking in this run. A refused connection says
+                # nothing about the helper itself, which may be running with its API server off.
+                self.down = "접속 주소 응답 없음" if exc.kind == KIND_UNAVAILABLE else exc.reason_ko
             return None
         self.ledger.add(role, target, result)
         return result.data

@@ -53,6 +53,13 @@ def test_closed_day_plan_picks_the_last_day_of_a_closure():
     assert weekly.review_sessions(spec, SUNDAY) == WEEK
     assert weekly.next_week_days(spec, SUNDAY)[0] == date(2026, 12, 14)
     assert "5월 6일(목)" in weekly.notice_text(spec, date(2027, 5, 5))
+    # Week names follow the Thursday, so this week and the next never share one.
+    assert [weekly._week_of_month(date(2026, 12, day)) for day in (4, 11, 14)] == [
+        "12월 첫째 주",
+        "12월 둘째 주",
+        "12월 셋째 주",
+    ]
+    assert weekly._week_of_month(date(2026, 11, 30)) == "12월 첫째 주"
 
 
 def test_calendar_rows_come_from_rules_and_the_yearly_file():
@@ -101,7 +108,9 @@ def test_weekly_note_reads_the_week_back_from_the_log():
     row = note["review"]["stocks"][0]
     assert round(row["week_return"], 2) == 5.0 and round(row["vs_index"], 2) == 5.0
     assert (row["verdict_start"], row["verdict_end"], row["headline"]) == ("중립", "상승", "판정 바뀜")
-    assert {"day": "수", "mark": "판정 바뀜", "text": "중립에서 상승으로 바뀌었습니다. 수출이 늘었습니다."} in row["diary"]
+    assert {"day": "수", "mark": "판정 바뀜", "text": "중립에서 상승으로 바뀌었습니다. 수출이 늘었습니다."} in row[
+        "diary"
+    ]
     assert any(line["text"].startswith("공시(공급계약)") for line in row["diary"])
     assert note["review"]["index"]["week_return"] == 0.0 and note["report_id"] == "KR-2026-W50-WEEKLY-V1"
 
@@ -158,6 +167,16 @@ def test_sunday_run_sends_the_weekly_edition_once(tmp_path, monkeypatch):
 
     again = run_once(tmp_path, post, now=datetime(2026, 12, 13, 21, 30, tzinfo=KST))
     assert (again.status, again.reason) == ("skipped", "주간호 이미 발송함") and len(post.payloads) == 1
+
+
+def test_forced_run_before_the_close_reviews_up_to_the_last_finished_session(tmp_path):
+    friday_morning = run_once(
+        tmp_path, RecordingPost(), now=datetime(2026, 12, 11, 8, 0, tzinfo=KST), dry_run=True, weekly=True
+    )
+    assert friday_morning.note["trade_date"] == "2026-12-10" and friday_morning.note["week_label"].endswith(
+        "(12.7~12.10)"
+    )
+    assert any(line.startswith("⚠️") for line in friday_morning.messages[0].splitlines())  # fake spec has no price rows
 
 
 def test_single_closed_weekday_gets_one_notice_and_dry_run_sends_nothing(tmp_path):

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -35,6 +35,7 @@ from .tracking import Profiles, load_profiles
 logger = logging.getLogger(__name__)
 
 WEEKLY, NOTICE = "weekly", "notice"
+SESSION_SETTLE = time(15, 45)  # same as the daily report: before this a session has no close
 VERDICT_HORIZON = 5
 PICK_HORIZON = 20
 BIG_MOVE_PCT = 3.0
@@ -333,7 +334,9 @@ def score_picks(
 
 # -- the note ------------------------------------------------------------------
 def _week_of_month(day: date) -> str:
-    return f"{day.month}월 {'첫째 둘째 셋째 넷째 다섯째 여섯째'.split()[(day.day - 1) // 7]} 주"
+    """ "12월 둘째 주": a week belongs to the month its Thursday falls in, so two weeks in a row never share a name."""
+    thursday = day + timedelta(days=3 - day.weekday())
+    return f"{thursday.month}월 {'첫째 둘째 셋째 넷째 다섯째'.split()[(thursday.day - 1) // 7]} 주"
 
 
 def _span(days: List[date]) -> str:
@@ -381,8 +384,9 @@ def build_weekly_note(
     today: date,
     now: datetime,
     profiles: Optional[Profiles] = None,
+    review_until: Optional[date] = None,
 ) -> Dict[str, Any]:
-    sessions = review_sessions(spec, today)
+    sessions = review_sessions(spec, review_until or today)
     first, last = sessions[0], sessions[-1]
     before = spec.previous_session(first)
     index_key = market_key(spec.code)
@@ -540,6 +544,7 @@ def text_summary(note: Dict[str, Any]) -> List[str]:
     for item in note["review"]["stocks"]:
         change = "시세 없음" if item["week_return"] is None else f"{item['week_return']:+.1f}%"
         lines.append(f"· {item['name']}: {change} · {item['verdict_end']}")
+    lines += [f"⚠️ {line}" for line in note["problems"]]
     lines += ["", note["scorecard"]["summary"], "", f"<b>{note['preview']['label']} 일정</b>"]
     lines += [f"· {row['day']} {row['event']}" for row in note["preview"]["calendar"]] or ["· 모은 일정 없음"]
     return ["\n".join(lines)]
@@ -596,7 +601,10 @@ def run_closed_day(
         store.save_state(state)
         return {"status": "sent", "reason": "휴장 알림"}
 
-    sessions = review_sessions(spec, today)
+    # A forced run while today's session is still open reviews up to the session before: today has no close yet.
+    open_now = spec.is_session(today) and now.time() < SESSION_SETTLE
+    until = spec.previous_session(today) if open_now else today
+    sessions = review_sessions(spec, until)
     rid = weekly_report_id(spec, sessions)
     sent: Dict[str, Any] = state.setdefault("weekly_sent", {})
     if rid in sent and not force and not dry_run:
@@ -606,7 +614,9 @@ def run_closed_day(
     records = list(store.iter_records())
     picks = load_picks(settings.data_dir)
     frames = load_frames(spec, sessions[-1], now, pick_securities(spec, picks))
-    note = build_weekly_note(spec, records, frames, picks, today, now)
+    note = build_weekly_note(spec, records, frames, picks, today, now, review_until=until)
+    if note["problems"]:
+        logger.warning("Weekly edition is missing data: %d item(s)", len(note["problems"]))
     if dry_run:
         return {
             "status": "preview",

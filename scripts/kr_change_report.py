@@ -29,7 +29,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="print only; no send, no log, no state")
     parser.add_argument("--no-ai", action="store_true", help="skip AI analysis (facts only)")
     parser.add_argument("--force", action="store_true", help="ignore trading-hours and already-sent checks")
-    parser.add_argument("--verify-log", action="store_true", help="verify the verdict log hash chain")
+    parser.add_argument("--verify-log", action="store_true", help="verify the verdict log hash chain and saved price files")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -46,7 +46,12 @@ def main() -> int:
     from src.change_report.store import Store
 
     if args.verify_log:
-        ok, problems = Store(Settings.from_env().data_dir).verify_chain()
+        from src.change_report.forecast_ledger import verify_prices
+
+        store = Store(Settings.from_env().data_dir)
+        ok, problems = store.verify_chain()
+        problems += verify_prices(store)  # saved price files against the hashes in the log
+        ok = ok and not problems
         print("verdict log OK" if ok else "verdict log BROKEN:\n" + "\n".join(problems))
         return 0 if ok else 1
 

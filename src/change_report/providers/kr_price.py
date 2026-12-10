@@ -60,6 +60,11 @@ class _PriceProvider(Provider):
     def _default_reader(self) -> OhlcvReader:
         raise NotImplementedError
 
+    @property
+    def reader(self) -> OhlcvReader:
+        """The raw table reader, for after-the-fact scoring of stocks outside the watchlist."""
+        return self._reader
+
     def supports(self, topic: Topic) -> bool:
         return topic in (Topic.PRICE, Topic.INDEX)
 

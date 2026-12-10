@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from .analysis import ACTIVE, GAP, HOLD, StockAnalysis, StockAnalyzer, analysis_to_record, build_user_prompt, triage
 from .broadcast import build_desk as build_broadcast_desk, holding_text, render_messages as broadcast_messages
-from . import shadow_rules
+from . import forecast_ledger, shadow_rules
 from .collector import EvidenceDeck, collect, fetch_original
 from .event_cards import add_correction_cards, add_financial_background
 from .hermes import MAX_DOCS_PER_STOCK, HermesDesk, momentum_baseline
@@ -22,7 +22,7 @@ from .llm import (
     ApiBudget, LLMClient, UsageLedger, build_claude, build_hermes, build_joker, hermes_block_reason, parse_prices,
 )
 from .markets import MarketSpec, build_market
-from .models import market_key
+from .models import Topic, market_key
 from .prompts import BUCKET_PROBABILITY
 from .providers.base import RunContext
 from .scoring import HORIZONS, SCORING_EVENT, SCORING_VERSION
@@ -316,9 +316,19 @@ def run(
     run_id = now.strftime("%Y%m%dT%H%M%S%z")
     market_cards = [card.to_dict() for card in deck.for_owner(market_key(spec.code))]
     scoring_start = spec.next_session(trade_date).isoformat()
+    book: Optional[forecast_ledger.Book] = None
     if not dry_run:
+        try:
+            book = forecast_ledger.Book(store)
+        except Exception as exc:  # the verdicts must still be logged
+            logger.error("Forecast ledger could not be read: %s", type(exc).__name__)
+            ops_notes.append("예측 원장을 읽지 못함: 오늘 채점 기록·가격 보존을 건너뜀")
         for analysis in analyses:
             key = analysis.security.key
+            if book is not None:
+                forecast_id, rerun_of = book.new_verdict_id(key, trade_date.isoformat(), run_id)
+            else:
+                forecast_id, rerun_of = forecast_ledger.verdict_base_id(key, trade_date.isoformat()), ""
             statuses = {
                 topic: {
                     "status": result.status.value, "provider": result.provider, "detail": result.detail,
@@ -335,11 +345,13 @@ def run(
                 "probability_5d": BUCKET_PROBABILITY.get(analysis.outlook_5d),
                 "probability_20d": BUCKET_PROBABILITY.get(analysis.outlook_20d),
             }
-            store.append(
+            logged = store.append(
                 trade_date.isoformat(),
                 {
                     "type": "verdict",
                     "schema": SCHEMA_VERSION,
+                    "forecast_id": forecast_id,
+                    "rerun_of": rerun_of,
                     "run_id": run_id,
                     "report_key": report_key,
                     "market": spec.code,
@@ -389,6 +401,8 @@ def run(
                     "usage": ledger.for_security(key),
                 },
             )
+            if book is not None:
+                book.see(logged)
         for kind, payload in (("blind_audit", audit), ("common_risk", common)):
             if payload:
                 store.append(
@@ -406,7 +420,7 @@ def run(
     if not dry_run:
         store.append(trade_date.isoformat(), {
             "type": "decision_lock", "schema": SCHEMA_VERSION, "run_id": run_id, "report_key": report_key,
-            "report_id": rid, "trade_date": trade_date.isoformat(), "hash": locked_hash, "locked_at": locked_at,
+            "report_id": rid, "trade_date": trade_date.isoformat(), "lock_hash": locked_hash, "locked_at": locked_at,
         })
 
     # News and broadcasts are read only now, after the verdicts are locked: they explain the market, they never judge.
@@ -424,6 +438,20 @@ def run(
         except Exception as exc:  # reference material only: never fail the report
             logger.warning("Broadcast digest failed (ignored): %s", type(exc).__name__)
             broadcast = {"status": "failed", "notes": ["방송 요약 실패(보고서는 그대로 보냄)"]}
+
+    # Forecast ledger: picks get an id, finished windows get an outcome, today's prices are kept.
+    # Written after the lock; a failure here never stops the report.
+    if book is not None:
+        try:
+            reader = next((p.reader for p in spec.providers_for(Topic.PRICE) if getattr(p, "reader", None)), None)
+            done = forecast_ledger.update(
+                book, spec.code, trade_date, spec.next_session(trade_date), run_id, ctx.collected_at,
+                state.get("_frames", {}), broadcast, reader, basis=spec.session_label,
+            )
+            logger.info("Forecast ledger updated: %s", done)
+        except Exception as exc:
+            logger.error("Forecast ledger update failed: %s", type(exc).__name__)
+            ops_notes.append("예측 원장 갱신 실패(보고서는 그대로 보냄)")
 
     messages = [render_header(spec, deck, trade_date, now, analyses, ops_notes, common)]
     for analysis in analyses:

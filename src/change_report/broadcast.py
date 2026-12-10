@@ -709,6 +709,7 @@ class BroadcastDesk:
             for pick in record["analysis"]["picks"]:
                 today_picks.append({**pick, "code": pick["code"] or code_by_name.get(norm_name(pick["name"]), ""),
                                     "program": record["program"], "affiliation": affiliation_of(pick["speaker"], speakers),
+                                    "video_id": record["video_id"],
                                     "link": time_link(record["video_id"], pick["time"])})
             for warning in record["analysis"]["warnings"]:
                 warnings.append({**warning, "program": record["program"],

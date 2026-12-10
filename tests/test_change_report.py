@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from src.change_report import llm as src_llm
-from src.change_report import markets, prompts, runner, shadow_rules
+from src.change_report import forecast_ledger, markets, prompts, runner, scoring, shadow_rules
 from src.change_report.analysis import StockAnalyzer, build_user_prompt, triage
 from src.change_report.event_cards import add_correction_cards, add_financial_background
 from src.change_report.scoring import SCORING_EVENT, SCORING_VERSION, score_window, window_return
@@ -2172,3 +2172,149 @@ def test_registry_keeps_permission_records():
         assert all(field in entry for field in fields), name
     assert is_allowed("미국 EIA", registry) and not is_allowed("TrendForce", registry)
     assert not is_allowed("정책브리핑 RSS", registry)
+
+
+# -- forecast ledger --------------------------------------------------------------------
+def ohlc_frame(last_day, rows=40, start_price=100.0, step=1.0):
+    days = pd.bdate_range(end=last_day, periods=rows)
+    opens = [start_price + step * i for i in range(rows)]
+    return pd.DataFrame({"Open": opens, "Close": [value + step for value in opens], "Volume": [1000.0] * rows}, index=days)
+
+
+def ledger_run(tmp_path, monkeypatch, day, frames, broadcast=None, force=False, hour=18):
+    """A real run whose price tables (normally kept by the price provider) are the given ones."""
+    def with_frames(spec, ctx):
+        ctx.state["_frames"] = {key: frame[frame.index <= pd.Timestamp(ctx.trade_date)] for key, frame in frames.items()}
+        return collect(spec, ctx)
+
+    monkeypatch.setattr(runner, "collect", with_frames)
+    monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=False, gemini_api_key="k" if broadcast else "")
+    if broadcast:
+        desk = type("Desk", (), {"run": lambda self, trade_date, now, securities, news=None: broadcast})()
+        monkeypatch.setattr(runner, "build_broadcast_desk", lambda settings, llm, ledger, dry_run=False: desk)
+    return run_once(tmp_path, RecordingPost(), now=datetime(2026, 12, day, hour, 5, tzinfo=KST), force=force,
+                    settings=settings)
+
+
+def test_ledger_gives_each_verdict_an_id_and_scores_it_once_in_its_own_record(tmp_path, monkeypatch):
+    # Stock climbs 1 a day from 100, the index 1 a day from 1000: the stock wins every window.
+    frames = {"KR:005930": ohlc_frame("2026-12-31", rows=60), "KR:MARKET": ohlc_frame("2026-12-31", rows=60, start_price=1000.0)}
+    assert market_key("KR") == "KR:MARKET"
+    ledger_run(tmp_path, monkeypatch, 8, frames)
+    store = Store(tmp_path)
+    records = list(store.iter_records())
+    assert [record["type"] for record in records] == ["verdict", "decision_lock", "price_snapshot", "delivery"]
+    verdict = records[0]
+    assert verdict["forecast_id"] == "MV-KR-2026-12-08-005930" and verdict["rerun_of"] == ""
+    assert len(records[1]["lock_hash"]) == 64 and records[1]["lock_hash"] != records[1]["hash"]
+    before = json.dumps(verdict, sort_keys=True)
+
+    # A forced second run of the same day is a separate forecast that points at the first.
+    ledger_run(tmp_path, monkeypatch, 8, frames, force=True, hour=19)
+    rerun = [record for record in store.iter_records() if record["type"] == "verdict"][1]
+    assert rerun["forecast_id"].startswith("MV-KR-2026-12-08-005930-r") and rerun["rerun_of"] == verdict["forecast_id"]
+    assert [record["type"] for record in store.iter_records()].count("price_snapshot") == 1  # same rows: one snapshot
+
+    # Dec 9..15 are the five sessions. On Dec 14 the window is still open: nothing is scored.
+    ledger_run(tmp_path, monkeypatch, 14, frames)
+    assert not [record for record in store.iter_records() if record["type"] == "outcome"]
+    ledger_run(tmp_path, monkeypatch, 15, frames)
+    outcomes = [record for record in store.iter_records() if record["type"] == "outcome"]
+    assert {(o["forecast_id"], o["horizon_sessions"]) for o in outcomes} == {
+        (verdict["forecast_id"], 5), (rerun["forecast_id"], 5)}
+    first = next(o for o in outcomes if o["forecast_id"] == verdict["forecast_id"])
+    start_open = float(frames["KR:005930"].loc["2026-12-09", "Open"])
+    assert first["status"] == "scored" and first["start_session"] == "2026-12-09" and first["end_session"] == "2026-12-15"
+    assert first["prices"]["stock_open"] == start_open and first["prices"]["stock_close"] == start_open + 5.0
+    assert first["beat_index"] is True and first["predicted"]["verdict"] == "상승" and first["scored_on"] == "2026-12-15"
+    # The score can be recomputed from the saved file named by its hash.
+    snapshot = [record for record in store.iter_records() if record["type"] == "price_snapshot"][-1]
+    assert snapshot["files"]["KR:005930"]["sha256"] == first["price_files"]["stock"]
+    saved = pd.read_csv(tmp_path / snapshot["files"]["KR:005930"]["file"], index_col="Date", parse_dates=True)
+    assert saved.index[-1] == pd.Timestamp("2026-12-15")  # nothing after the report's trade date is on file
+    index_saved = pd.read_csv(tmp_path / snapshot["files"]["KR:MARKET"]["file"], index_col="Date", parse_dates=True)
+    again = scoring.score_window(saved, index_saved, date(2026, 12, 9), 5)
+    assert again["stock_return_pct"] == pytest.approx(first["stock_return_pct"])
+
+    # Another run adds no second outcome, and the original verdict line is untouched.
+    ledger_run(tmp_path, monkeypatch, 16, frames)
+    assert len([record for record in store.iter_records() if record["type"] == "outcome"]) == 2
+    assert json.dumps(next(store.iter_records()), sort_keys=True) == before
+    assert store.verify_chain() == (True, []) and forecast_ledger.verify_prices(store) == []
+    path = tmp_path / snapshot["files"]["KR:005930"]["file"]
+    path.write_text(path.read_text().replace("105", "999", 1))
+    assert any("price file changed" in problem for problem in forecast_ledger.verify_prices(store))
+
+
+def test_ledger_never_scores_with_rows_later_than_the_trade_date():
+    store_frames = {"KR:005930": ohlc_frame("2026-12-31", rows=60), "KR:MARKET": ohlc_frame("2026-12-31", rows=60, start_price=1000.0)}
+
+    class OneForecast:
+        forecasts = {"MV-KR-2026-12-08-005930": {
+            "forecast_type": "verdict", "security": "KR:005930", "name": "삼성전자", "trade_date": "2026-12-08",
+            "start_session": "2026-12-09", "scored": True, "new_sample": True, "rerun_of": "", "predicted": {}}}
+        done = set()
+
+    # The tables hold rows to Dec 31, but as of Dec 14 only four sessions of the window exist.
+    assert forecast_ledger.due_outcomes(OneForecast(), "KR", date(2026, 12, 14), dict(store_frames), None) == []
+    due = forecast_ledger.due_outcomes(OneForecast(), "KR", date(2026, 12, 15), dict(store_frames), None)
+    assert [(o["horizon_sessions"], o["end_session"]) for o in due] == [(5, "2026-12-15")]
+    # A halted day on the stock side is written down once as unscorable instead of waiting for ever.
+    halted = dict(store_frames, **{"KR:005930": store_frames["KR:005930"].drop(pd.Timestamp("2026-12-11"))})
+    due = forecast_ledger.due_outcomes(OneForecast(), "KR", date(2026, 12, 15), halted, None)
+    assert [(o["status"], o["reason"]) for o in due] == [("unscorable", "sessions do not line up or a price is empty")]
+
+
+def test_ledger_logs_broadcast_picks_once_and_scores_only_real_forecasts(tmp_path, monkeypatch):
+    def pick(name, code, tone, speaker="박 위원", kind="stock", video="vid1"):
+        return {"name": name, "code": code, "kind": kind, "speaker": speaker, "claim": "오른다", "basis": "수주 3조",
+                "condition": "환율 안정 시" if tone == "조건부" else "", "horizon": "내년 상반기", "tone": tone,
+                "has_numbers": True, "time": "12:30", "program": "방송 A", "affiliation": "가나증권",
+                "video_id": video, "link": f"https://www.youtube.com/watch?v={video}&t=750s"}
+
+    def digest(day, picks):
+        return {"status": "ok", "date": f"2026-12-{day:02d}", "notes": [], "overview": {"common": [], "split": [], "numbers": []},
+                "holdings": {}, "picks": {"today": picks, "repeated": [], "warnings": []}, "programs": []}
+
+    frames = {"KR:005930": ohlc_frame("2026-12-31", rows=60), "KR:MARKET": ohlc_frame("2026-12-31", rows=60, start_price=1000.0)}
+    today = [pick("한화오션", "042660", "단정"), pick("두산", "000150", "조건부"), pick("LG", "003550", "관심"),
+             pick("조선", "", "단정", kind="sector"), pick("이름만", "", "단정")]
+    ledger_run(tmp_path, monkeypatch, 8, frames, broadcast=digest(8, today))
+    ledger_run(tmp_path, monkeypatch, 8, frames, broadcast=digest(8, today), force=True, hour=19)  # re-run: no doubles
+    store = Store(tmp_path)
+    picks = {record["name"]: record for record in store.iter_records() if record["type"] == "broadcast_pick"}
+    assert len(picks) == 5 and len([r for r in store.iter_records() if r["type"] == "broadcast_pick"]) == 5
+    ocean = picks["한화오션"]
+    assert ocean["forecast_id"].startswith("BP-KR-2026-12-08-vid1-") and ocean["claim_type"] == "forecast"
+    assert ocean["basis"] == "수주 3조" and ocean["video_time"] == "12:30" and ocean["horizon_text"] == "내년 상반기"
+    assert ocean["scoring"]["scored"] and ocean["scoring"]["start_session"] == "2026-12-09"
+    assert picks["두산"]["claim_type"] == "conditional" and picks["두산"]["condition_known"] is True
+    assert [picks[name]["scoring"]["why_not"] for name in ("LG", "조선", "이름만")] == [
+        "mention only", "sector pick", "no stock code"]
+    types = [record["type"] for record in store.iter_records()]
+    assert types.index("broadcast_pick") > types.index("decision_lock")  # after the verdicts are locked
+
+    # The same speaker repeats the stock next day: kept, but not a new sample. Another speaker is.
+    ledger_run(tmp_path, monkeypatch, 9, frames, broadcast=digest(9, [
+        pick("한화오션", "042660", "단정", video="vid2"), pick("한화오션", "042660", "단정", speaker="최 대표", video="vid2")]))
+    later = [r for r in store.iter_records() if r["type"] == "broadcast_pick" and r["trade_date"] == "2026-12-09"]
+    assert [(r["independent_sample"], r["episode_id"] == ocean["forecast_id"]) for r in later] == [(False, True), (True, False)]
+
+    # Scoring a pick reads that stock's prices only when its window is complete, and keeps the rows read.
+    asked = []
+
+    def reader(symbol, start, end):
+        asked.append((symbol, end))
+        return ohlc_frame("2026-12-31", rows=60, start_price=50.0, step=-0.1)
+
+    book = forecast_ledger.Book(store)
+    assert forecast_ledger.update(book, "KR", date(2026, 12, 14), date(2026, 12, 15), "r", "t", frames, {}, reader)["outcomes"] == 0
+    assert asked == []
+    done = forecast_ledger.update(book, "KR", date(2026, 12, 15), date(2026, 12, 16), "r", "t", frames, {}, reader)
+    outcomes = [r for r in store.iter_records() if r["type"] == "outcome" and r["forecast_type"] == "broadcast_pick"]
+    assert {o["name"] for o in outcomes} == {"한화오션", "두산"} and all(o["beat_index"] is False for o in outcomes)
+    assert done["outcomes"] == len(outcomes) + 2  # plus the two verdicts of Dec 8
+    assert all(o["price_files"]["stock"] for o in outcomes) and forecast_ledger.verify_prices(store) == []
+    assert store.verify_chain() == (True, [])

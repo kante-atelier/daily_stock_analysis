@@ -29,6 +29,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="print only; no send, no log, no state")
     parser.add_argument("--no-ai", action="store_true", help="skip AI analysis (facts only)")
     parser.add_argument("--force", action="store_true", help="ignore trading-hours and already-sent checks")
+    parser.add_argument("--weekly", action="store_true", help="make the weekly edition now, whatever the day is")
     parser.add_argument("--verify-log", action="store_true", help="verify the verdict log hash chain and saved price files")
     args = parser.parse_args()
 
@@ -55,7 +56,7 @@ def main() -> int:
         print("verdict log OK" if ok else "verdict log BROKEN:\n" + "\n".join(problems))
         return 0 if ok else 1
 
-    outcome = run(args.market, force=args.force, dry_run=args.dry_run, use_ai=not args.no_ai)
+    outcome = run(args.market, force=args.force, dry_run=args.dry_run, use_ai=not args.no_ai, weekly=args.weekly)
     if args.dry_run and outcome.messages:
         print(render_plain(outcome.messages))
     print(f"status={outcome.status} trade_date={outcome.trade_date} reason={outcome.reason} usage={outcome.usage}")

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from .analysis import ACTIVE, GAP, HOLD, StockAnalysis, StockAnalyzer, analysis_to_record, build_user_prompt, triage
 from .broadcast import build_desk as build_broadcast_desk, holding_text, render_messages as broadcast_messages
 from . import forecast_ledger, shadow_rules
+from . import weekly as weekly_edition
 from .collector import EvidenceDeck, collect, fetch_original
 from .event_cards import add_correction_cards, add_financial_background
 from .hermes import MAX_DOCS_PER_STOCK, HermesDesk, momentum_baseline
@@ -151,6 +152,18 @@ def _wait_for_send_time(spec: MarketSpec, send_time: str, trade_date, current: O
     return 0.0
 
 
+def _hold_until_send_time(spec: MarketSpec, send_time: str, day, current: Optional[datetime] = None) -> bool:
+    """Closed-day sends: wait for the send time when it is near, refuse when it is still far off."""
+    target = _parse_hhmm(send_time)
+    current = (current or datetime.now(spec.tz)).astimezone(spec.tz)
+    if target is None or current.time() >= target:
+        return True
+    if (datetime.combine(day, target, tzinfo=spec.tz) - current).total_seconds() > MAX_SEND_WAIT_SECONDS:
+        return False
+    _wait_for_send_time(spec, send_time, day, current)
+    return True
+
+
 def run(
     market: str = "KR",
     *,
@@ -158,6 +171,7 @@ def run(
     force: bool = False,
     dry_run: bool = False,
     use_ai: bool = True,
+    weekly: bool = False,
     settings: Optional[Settings] = None,
     spec: Optional[MarketSpec] = None,
     llm: Optional[LLMClient] = None,
@@ -188,6 +202,18 @@ def run(
     # Catch-up: a computer that was asleep at report time sends the missed report
     # at its next run. Only for an installation that has already sent one before.
     catch_up = bool(state.get("sent")) and report_key not in state["sent"]
+    if weekly or (not on_time and not force and not catch_up and not spec.is_session(today)):
+        # A closed day: the weekly edition on the last day of a weekend or long holiday, a one-line notice on a single one.
+        closed = weekly_edition.run_closed_day(
+            spec, settings, store, state, sender, archive, now, dry_run=dry_run, force=weekly,
+            wait=lambda day: _hold_until_send_time(spec, settings.send_time, day),
+        )
+        if closed is not None:
+            return RunOutcome(
+                status=closed["status"], reason=closed["reason"], trade_date=today.isoformat(), notes=ops_notes,
+                messages=closed.get("messages", []), note=closed.get("note", {}), note_html=closed.get("note_html", ""),
+                delivery_format=closed.get("format", ""),
+            )
     if not on_time and not force and not catch_up:
         reason = "장 마감 전" if spec.is_session(today) else "휴장일"
         logger.info("No report to send now (%s)", "session open" if spec.is_session(today) else "market closed")

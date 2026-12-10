@@ -33,6 +33,18 @@ def _block(kind: str, content: str) -> Dict[str, Any]:
 
 def note_blocks(note: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Readable body text: the 1-minute summary and each stock's key lines."""
+    if note.get("kind") == "weekly":
+        blocks = [_block("heading_2", "지난주 돌아보기")]
+        blocks += [_block("paragraph", line) for line in note.get("letter") or []]
+        for item in note["review"]["stocks"]:
+            change = "시세 없음" if item["week_return"] is None else f"{item['week_return']:+.1f}%"
+            blocks.append(_block("bulleted_list_item", f"{item['name']}: 한 주 {change} · {item['verdict_end']} · {item['headline']}"))
+        blocks.append(_block("paragraph", note["scorecard"]["summary"]))
+        blocks.append(_block("heading_2", f"{note['preview']['label']} 일정"))
+        blocks += [_block("bulleted_list_item", f"{row['day']} {row['event']} ({row['source']})")
+                   for row in note["preview"]["calendar"]]
+        blocks.append(_block("paragraph", note["disclaimer"]))
+        return blocks
     blocks = [_block("heading_2", "오늘 한 장")]
     blocks += [_block("bulleted_list_item", line) for line in note["market"]["lines"]]
     for item in note["summary"]["verdicts"]:
@@ -112,7 +124,8 @@ class NotionArchive:
             children.append({"object": "block", "type": "pdf",
                              "pdf": {"type": "file_upload", "file_upload": {"id": upload_id}}})
         children += note_blocks(note)
-        children.append(_block("paragraph", f"보고서 번호 {note['report_id']} · 판정 잠금 {note['lock']['hash'][:16]}"))
+        lock = note.get("lock", {}).get("hash", "")  # the weekly edition makes no verdict, so it has no lock
+        children.append(_block("paragraph", f"보고서 번호 {note['report_id']}" + (f" · 판정 잠금 {lock[:16]}" if lock else "")))
         page = self._ok(self._http.post(
             f"{API}/pages", headers=self._headers(),
             json={"parent": {"page_id": self._parent},

@@ -152,6 +152,7 @@ class Settings:
     telegram_chat_id: str = ""
     # 주식노트 (PDF note). Empty send_time = send as soon as the run is done.
     stocknote_enabled: bool = True
+    stocknote_seodang: str = ""  # path of 서당's layout script; empty = Merlin's own layout
     send_time: str = ""
     notion_token: str = ""
     notion_parent_page_id: str = ""
@@ -219,6 +220,7 @@ class Settings:
             telegram_bot_token=_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=_env("TELEGRAM_CHAT_ID"),
             stocknote_enabled=_env_bool("STOCKNOTE_ENABLED", True),
+            stocknote_seodang=_env("STOCKNOTE_SEODANG"),
             send_time=_env("CHANGE_REPORT_SEND_TIME", "20:30"),
             notion_token=_env("NOTION_TOKEN"),
             notion_parent_page_id=notion_page_id(_env("NOTION_PARENT_PAGE_ID")),

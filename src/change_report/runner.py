@@ -482,7 +482,7 @@ def run(
     files: Optional[note_publish.NoteFiles] = None
     entry: Dict[str, Any] = {}
     if note:
-        files = note_publish.make_files(note, settings.data_dir, locked_hash)
+        files = note_publish.make_files(note, settings.data_dir, locked_hash, seodang_script=settings.stocknote_seodang)
         entry = note_publish.record(state, note, files, settings.data_dir, now)
         ops_notes += files.problems
 

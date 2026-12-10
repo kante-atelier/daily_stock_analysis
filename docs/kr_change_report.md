@@ -185,7 +185,7 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 
 ## 주식노트 (PDF)
 
-판정이 기록된 직후의 결과로 `note.json`을 만들고, 이를 HTML로 그린 뒤 PDF로 바꿔 텔레그램에 파일로 보냅니다. 지금 양식은 뼈대이며, 최종 디자인은 서당 양식으로 바꿀 예정입니다.
+판정이 기록된 직후의 결과로 `note.json`을 만들고, 이를 HTML로 그린 뒤 PDF로 바꿔 텔레그램에 파일로 보냅니다. 디자인은 **서당**이 맡습니다. `STOCKNOTE_SEODANG`에 서당 조판 파일 경로를 넣으면 멀린이 `note.json`을 넘기고 서당이 조판한 화면(`보고서번호.seodang.html`)으로 PDF를 만듭니다. 서당 파일이 없거나, 오류가 나거나, 60초를 넘기거나, 종목·판정·근거 숫자·판정 잠금 번호 중 하나라도 빠지면 멀린 기본 양식(`stocknote/style.css`)으로 PDF를 만들고 운영 메모에 이유를 남깁니다. 디자인을 고칠 때는 멀린이 아니라 서당(`GIS/vault/서당/styles/stocknote_style.md`, `GIS/seodang/stock_note.py`)을 고칩니다.
 
 이름: 한국 저녁 보고서는 **여의도 수첩**, 나중에 만들 미국 아침 보고서는 **Wall Street Notes**입니다. **주식노트**는 두 보고서를 함께 부르는 말일 뿐 제목으로 쓰지 않습니다. 표지·텔레그램 설명·노션 제목·PDF 파일 이름(예: "여의도 수첩 2026-12-10.pdf")에 각 보고서 이름이 나옵니다(`stocknote/note.py`의 `EDITIONS`).
 
@@ -250,6 +250,7 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 | `CHANGE_REPORT_MAX_DEBATES_PER_DAY`, `CHANGE_REPORT_REVIEW_MODEL`, `CHANGE_REPORT_DEBATE_MODEL`, `CHANGE_REPORT_JUDGE_MODEL` | `1`, 분석 모델, 분석 모델, 큰 일 모델 | 토론을 켰을 때만 쓰임 |
 | `CHANGE_REPORT_DATA_DIR` | `data/change_report` | 판정 기록·상태 저장 위치 |
 | `STOCKNOTE_ENABLED` | `true` | PDF 주식노트 사용 여부 |
+| `STOCKNOTE_SEODANG` | (비움) | 서당 조판 파일 경로. 비우면 멀린 기본 양식 |
 | `CHANGE_REPORT_SEND_TIME` | `20:30` | 발송 시각. `off`면 끝나는 대로 발송 |
 | `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID` | 비어 있음 | 노션 보관. 비우면 건너뜀 |
 | `NEWS_ENABLED` | `true` | 언론사 기사 요약 사용 여부 |

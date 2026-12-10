@@ -24,6 +24,7 @@ from .lock import verify_note
 from .notion import NotionArchive
 from .pdf import html_to_pdf
 from .render import render_html
+from .seodang import typeset
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +45,12 @@ def ledger(state: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return state.setdefault("stocknote", {})
 
 
-def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool = True) -> NoteFiles:
-    """Write note.json and HTML, then the PDF. The PDF is skipped if the lock does not match."""
+def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool = True,
+               seodang_script: str = "") -> NoteFiles:
+    """Write note.json and HTML, then the PDF. The PDF is skipped if the lock does not match.
+
+    With ``seodang_script`` the PDF uses 서당's layout; if that fails, Merlin's own layout is used.
+    """
     folder = Path(data_dir) / NOTES_DIR
     folder.mkdir(parents=True, exist_ok=True)
     rid = note["report_id"]
@@ -58,7 +63,14 @@ def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool
         files.problems.append("판정 잠금 불일치: 주식노트 PDF를 만들지 않고 글 보고서로 보냄")
         logger.error("Decision lock mismatch for %s; PDF skipped", rid)
         return files
-    if pdf:
+    if pdf and seodang_script:
+        page, reason = typeset(Path(seodang_script), note, note_path, folder / f"{rid}.seodang.html")
+        if page:
+            files.pdf_path = html_to_pdf(page, folder / pdf_name(note))
+            reason = "" if files.pdf_path else "서당 조판을 PDF로 바꾸지 못함"
+        if reason:
+            files.problems.append(f"{reason}: 멀린 기본 양식으로 보냄")
+    if pdf and files.pdf_path is None:
         files.pdf_path = html_to_pdf(html_text, folder / pdf_name(note))
         if files.pdf_path is None:
             files.problems.append("PDF를 만들지 못해 글 보고서로 보냄")

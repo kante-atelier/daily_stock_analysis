@@ -54,7 +54,6 @@ HTTP_COOKIES = {"CONSENT": "YES+cb", "SOCS": "CAI"}
 MAX_VIDEOS_PER_PROGRAM = 2
 REPEAT_DAYS = 14
 RECHECK_DAYS = 7
-LEDGER_KEEP_DAYS = 120
 TONES = ("단정", "조건부", "관심")
 CHECK_VERDICTS = ("근거 맞음", "일부 맞음", "근거 확인 안 됨", "반대 자료 있음")
 CHECK_LABEL = "🤖 AI 확인 의견"
@@ -529,10 +528,17 @@ class BroadcastDesk:
         return [(index.date().isoformat(), float(value)) for index, value in frame["Close"].items()]
 
     def update_ledger(self, records: List[Dict[str, Any]], trade_date: date) -> List[Dict[str, Any]]:
-        """Today's picks replace any earlier rows of the same day; old rows are trimmed."""
+        """Today's picks replace any earlier rows of the same day. Older rows are never dropped:
+        a pick is a forecast, and it can only be scored later if it is still on file."""
         day = trade_date.isoformat()
-        rows = [row for row in self._load("picks.json", []) if row.get("date") != day
-                and row.get("date", "") >= (trade_date - timedelta(days=LEDGER_KEEP_DAYS)).isoformat()]
+        path = self.data_dir / "picks.json"
+        stored = self._load("picks.json", None)
+        if not isinstance(stored, list):
+            if path.exists():  # unreadable ledger: set it aside instead of writing over it
+                path.replace(path.with_name(f"picks.unreadable-{day}.json"))
+                self.notes.append("유망주 원장을 읽지 못해 따로 보관하고 새로 시작함")
+            stored = []
+        rows = [row for row in stored if row.get("date") != day]
         for record in records:
             speakers = record["analysis"]["speakers"]
             for pick in record["analysis"]["picks"]:

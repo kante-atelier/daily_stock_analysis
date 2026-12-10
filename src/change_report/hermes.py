@@ -57,9 +57,10 @@ def verify_candidate(candidate: Dict[str, Any], original: str) -> Optional[float
 
 
 class HermesDesk:
-    def __init__(self, llm: Optional[LLMClient], model: str, ledger: UsageLedger):
+    def __init__(self, llm: Optional[LLMClient], model: str, ledger: UsageLedger, off_reason: str = ""):
         self.llm, self.model, self.ledger = llm, model, ledger
-        self.down = "" if llm is not None else "허비서 연결 꺼짐"  # Korean reason once a call fails
+        # Korean reason: set from the start when there is no client, or once a call fails.
+        self.down = "" if llm is not None else (off_reason or "허비서 연결 꺼짐")
 
     def _ask(self, role: str, target: str, system: str, user: str, schema: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if self.llm is None or self.down:

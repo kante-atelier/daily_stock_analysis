@@ -622,7 +622,21 @@ def build_joker(settings: Any) -> Optional[LLMClient]:
     return None
 
 
+def hermes_block_reason(settings: Any) -> str:
+    """Korean reason the helper model is not used although it is switched on ('' when usable or off)."""
+    from .settings import is_shared_agent_url
+
+    if not settings.hermes_enabled:
+        return ""
+    if not settings.hermes_base_url or not settings.hermes_model:
+        return "전용 통로 주소·모델 미설정"
+    if is_shared_agent_url(settings.hermes_base_url) and not getattr(settings, "hermes_allow_shared_agent", False):
+        return "허비서 공용 통로(8642)는 기억·도구가 붙어 쓰지 않음"
+    return ""
+
+
 def build_hermes(settings: Any) -> Optional[LLMClient]:
-    if not settings.hermes_enabled or not settings.hermes_base_url:
+    """The helper model client, or None. There is no fallback to the owner's shared agent."""
+    if not settings.hermes_enabled or hermes_block_reason(settings):
         return None
     return HermesLLM(settings.hermes_base_url, settings.hermes_api_key, timeout=settings.hermes_timeout)

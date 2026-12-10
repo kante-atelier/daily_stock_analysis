@@ -66,6 +66,21 @@ def read_key_file(path: str, name: str) -> str:
     return ""
 
 
+def is_shared_agent_url(url: str) -> bool:
+    """True for the owner's own Hermes agent on this machine (loopback, port 8642).
+
+    That agent answers with its personal memory and its full tool set attached, and it
+    stores what it is sent as memories about its owner. Machine jobs must not go there.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url or "")
+        return (parts.hostname or "").lower() in ("127.0.0.1", "localhost", "::1") and parts.port == 8642
+    except ValueError:
+        return False
+
+
 def parse_watchlist(raw: str) -> List[Tuple[str, str]]:
     """Parse ``code:name,code:name``. A bare code is allowed (name = code)."""
     items: List[Tuple[str, str]] = []
@@ -119,12 +134,14 @@ class Settings:
     joker_max_per_week: int = 4
     codex_bin: str = "codex"
     codex_timeout: int = 300
-    # Hermes (local helper: extraction candidates and shadow verdicts)
-    hermes_enabled: bool = True
-    hermes_base_url: str = "http://127.0.0.1:8642/v1"
-    hermes_model: str = "hermes-agent"
+    # Helper model (extraction candidates and shadow verdicts). Off unless a stateless,
+    # OpenAI-compatible model endpoint is configured: no memory, no tools, JSON in and out.
+    hermes_enabled: bool = False
+    hermes_base_url: str = ""
+    hermes_model: str = ""
     hermes_api_key: str = ""
     hermes_timeout: int = 120
+    hermes_allow_shared_agent: bool = False
     data_dir: Path = Path("data/change_report")
     dart_api_key: str = ""
     eia_api_key: str = ""
@@ -186,11 +203,13 @@ class Settings:
             joker_max_per_week=max(0, _env_int("JOKER_MAX_PER_WEEK", 4)),
             codex_bin=_env("CODEX_BIN", "codex"),
             codex_timeout=max(30, _env_int("CODEX_TIMEOUT", 300)),
-            hermes_enabled=_env_bool("HERMES_ENABLED", True),
-            hermes_base_url=_env("HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
-            hermes_model=_env("HERMES_MODEL", "hermes-agent"),
-            hermes_api_key=_env("HERMES_API_KEY"),
+            hermes_enabled=_env_bool("HERMES_ENABLED", False),
+            hermes_base_url=_env("HERMES_BASE_URL"),
+            hermes_model=_env("HERMES_MODEL"),
+            hermes_api_key=_env("HERMES_API_KEY")
+            or read_key_file(_env("HERMES_API_KEY_FILE"), _env("HERMES_API_KEY_NAME")),
             hermes_timeout=max(10, _env_int("HERMES_TIMEOUT", 120)),
+            hermes_allow_shared_agent=_env_bool("HERMES_ALLOW_SHARED_AGENT", False),
             data_dir=Path(_env("CHANGE_REPORT_DATA_DIR", "data/change_report")),
             dart_api_key=_env("DART_API_KEY"),
             eia_api_key=_env("EIA_API_KEY"),

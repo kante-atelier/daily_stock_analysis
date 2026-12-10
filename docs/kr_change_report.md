@@ -87,8 +87,9 @@
 - **주간 공통 위험 점검:** 그 주 마지막 거래일에 다섯 종목의 판정이 같은 근거 하나에 함께 기대고 있는지 묻고, 결과를 보고서 머리말에 적습니다.
 - **조커가 실패하면:** 보고서는 그대로 나가고 "조커 미실행(사유)"라고 적습니다. "검토했고 이의 없음"과 구분됩니다.
 
-### 허비서
+### 허비서 (보조 모델)
 
+- **부르는 방식:** 허비서 에이전트를 통하지 않고, 허비서가 쓰는 모델의 API를 직접 부릅니다. 기억도 도구도 없이 요청 하나에 JSON 하나만 받습니다. 허비서 공용 통로(`127.0.0.1:8642`)는 허비서의 개인 기억과 전체 도구가 붙고 받은 요청을 주인에 대한 기억으로 저장하므로 쓰지 않습니다. 설정이 없거나 실패하면 건너뛸 뿐, 공용 통로로 돌아가지 않습니다.
 - **공시 본문 값 찾기:** 새 중요 공시(종목당 최대 2건)의 본문에서 금액·주식 수·비율 후보를 찾습니다. 후보는 ① 원문 구절이 실제 원문에 있고 ② 숫자가 그 구절에 그대로 있고 ③ 단위가 구절이나 표의 단위 표기에 있을 때만 근거 카드가 됩니다. 허비서가 쓴 문장은 보고서에 들어가지 않습니다.
 - **그림자 판정:** 매일 모든 종목에 대해 전망을 받아 기록만 합니다(비중 0). Claude에게 보여 주지 않습니다.
 - 허비서가 꺼져 있으면 두 작업을 건너뛰고 머리말 "운영 메모"에 "허비서 미실행"이라고 적습니다. 판정에는 영향이 없습니다.
@@ -238,8 +239,11 @@ bash scripts/merlin_macos.sh status   # 예약 등록 여부와 최근 실행 �
 | `JOKER_MODEL` | 비움(Codex 기본 모델) | 조커 모델 |
 | `JOKER_MAX_PER_DAY` / `JOKER_MAX_PER_WEEK` | `2` / `4` | 조커 호출 상한 |
 | `CODEX_BIN` / `CODEX_TIMEOUT` | `codex` / `300` | Codex CLI 위치와 제한 시간 |
-| `HERMES_ENABLED` | `true` | 허비서 사용 여부 |
-| `HERMES_BASE_URL` / `HERMES_MODEL` / `HERMES_API_KEY` / `HERMES_TIMEOUT` | `http://127.0.0.1:8642/v1` / `hermes-agent` / 비움 / `120` | 허비서 연결 |
+| `HERMES_ENABLED` | `false` | 보조 모델(공시 본문 숫자 후보 추출, 그림자 판정) 사용 여부. 기본은 꺼짐 |
+| `HERMES_BASE_URL` / `HERMES_MODEL` | 비움 / 비움 | 보조 모델의 OpenAI 호환 주소와 모델 이름. 둘 다 있어야 켜짐. 기억과 도구가 없는 모델 주소를 직접 넣음(예: 허비서가 쓰는 모델의 API 주소). 허비서 공용 통로(`127.0.0.1:8642`)는 넣어도 쓰지 않음: 그 통로는 허비서의 개인 기억과 도구가 붙고, 받은 요청을 주인에 대한 기억으로 저장하기 때문 |
+| `HERMES_API_KEY` 또는 `HERMES_API_KEY_FILE` + `HERMES_API_KEY_NAME` | 비움 | 보조 모델 키. 파일 방식은 다른 도구의 env 파일에서 이름이 같은 한 줄만 읽음(읽기 전용) |
+| `HERMES_TIMEOUT` | `120` | 보조 모델 제한 시간(초) |
+| `HERMES_ALLOW_SHARED_AGENT` | `false` | 공용 통로 차단을 푸는 스위치. 시험 목적이 아니면 켜지 않음 |
 | `CHANGE_REPORT_DEBATE_MODE` | `off` | 상승·하락 토론. `off` / `conditional` / `all`. 켜면 독립 검토와 토론, 상위 모델의 최종 판단이 추가됨 |
 | `CHANGE_REPORT_MAX_DEBATES_PER_DAY`, `CHANGE_REPORT_REVIEW_MODEL`, `CHANGE_REPORT_DEBATE_MODEL`, `CHANGE_REPORT_JUDGE_MODEL` | `1`, 분석 모델, 분석 모델, 큰 일 모델 | 토론을 켰을 때만 쓰임 |
 | `CHANGE_REPORT_DATA_DIR` | `data/change_report` | 판정 기록·상태 저장 위치 |

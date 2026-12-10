@@ -183,6 +183,21 @@ def test_repeated_mentions_count_programs_and_move_since_first(tmp_path):
     assert repeated[0]["move_pct"] is not None and repeated[0]["first"] == "2026-11-27"
 
 
+def test_picks_ledger_is_never_trimmed_and_an_unreadable_one_is_set_aside(tmp_path):
+    desk = make_desk(tmp_path, FakeWeb({}))
+    path = desk.data_dir / "picks.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old_rows = [{"date": "2025-01-02", "program": "p", "name": "오래된 종목", "code": "000001", "kind": "stock"}]
+    path.write_text(json.dumps(old_rows, ensure_ascii=False), encoding="utf-8")
+    rows = desk.update_ledger([], DAY)
+    assert rows == old_rows and json.loads(path.read_text(encoding="utf-8")) == old_rows
+
+    path.write_text("{not json", encoding="utf-8")
+    assert desk.update_ledger([], DAY) == []
+    assert (desk.data_dir / f"picks.unreadable-{DAY.isoformat()}.json").read_text(encoding="utf-8") == "{not json"
+    assert any("유망주 원장" in note for note in desk.notes)
+
+
 def test_skips_live_or_members_only_and_never_raises_without_key(tmp_path):
     closing = PROGRAMS[1].playlist_id
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])}, watch='"isLiveNow":true')

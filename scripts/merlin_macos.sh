@@ -78,7 +78,13 @@ CHANGE_REPORT_API_MONTHLY_CAP_USD=10
 # CHANGE_REPORT_ANALYSIS_MODEL=claude-opus-5-5
 # CHANGE_REPORT_BIG_EVENT_MODEL=claude-fable-5-2
 # JOKER_MODEL=
-# HERMES_MODEL=hermes-agent
+# 보조 모델(공시 숫자 후보 추출·그림자 판정). 기본은 꺼짐. 켜려면 기억·도구가 없는 모델 주소를 직접 넣으세요.
+# 허비서 공용 통로(127.0.0.1:8642)는 허비서의 개인 기억에 섞이므로 쓰지 않습니다.
+# HERMES_ENABLED=true
+# HERMES_BASE_URL=
+# HERMES_MODEL=
+# HERMES_API_KEY_FILE=~/.hermes/.env
+# HERMES_API_KEY_NAME=
 TEMPLATE
   chmod 600 "$ENV_FILE"
   say "설정 파일을 만들었습니다: $ENV_FILE"

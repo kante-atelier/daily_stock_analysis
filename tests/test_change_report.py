@@ -1214,7 +1214,8 @@ def test_hermes_candidates_become_cards_only_after_matching_the_original(tmp_pat
             "hermes_shadow": {"outlook_5d": "낮음", "outlook_20d": "매우 낮음", "key_cards": []},
         }
     )
-    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off")
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=True, hermes_model="hermes-agent")
     llm = ScriptedLLM({"analyst": analyst_answer(key_cards=("E6",), changes=[stmt("공급 금액은 {E6}이다.", E6="none")])})
     outcome = run_once(tmp_path, RecordingPost(), settings=settings, spec=filing_spec(), llm=llm, hermes_llm=hermes)
     assert "E6 | 삼성전자 공시 본문 · 공급 금액 | 1,234,567,000,000원" in llm.calls[0]["user"]
@@ -1230,10 +1231,47 @@ def test_hermes_candidates_become_cards_only_after_matching_the_original(tmp_pat
 
 def test_hermes_down_is_noted_and_report_still_goes_out(tmp_path):
     hermes = ScriptedLLM({"hermes_shadow": LLMError("refused", "unavailable")})
-    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off")
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=True, hermes_model="hermes-agent")
     outcome = run_once(tmp_path, RecordingPost(), settings=settings, hermes_llm=hermes)
     assert outcome.status == "sent" and "허비서 연결 실패(접속 주소 응답 없음)" in outcome.messages[0]
     assert next(Store(tmp_path).iter_records())["baselines"]["glm_shadow"]["status"] == "not_run"
+
+
+def test_helper_model_is_off_by_default_and_never_falls_back_to_the_shared_agent(tmp_path, monkeypatch):
+    from src.change_report.llm import build_hermes, hermes_block_reason
+    from src.change_report.settings import is_shared_agent_url
+
+    for name in ("HERMES_ENABLED", "HERMES_BASE_URL", "HERMES_MODEL", "HERMES_API_KEY", "HERMES_ALLOW_SHARED_AGENT"):
+        monkeypatch.delenv(name, raising=False)
+    default = Settings.from_env()
+    assert default.hermes_enabled is False and default.hermes_base_url == "" and build_hermes(default) is None
+
+    assert is_shared_agent_url("http://127.0.0.1:8642/v1") and is_shared_agent_url("http://localhost:8642/p/x/v1")
+    assert not is_shared_agent_url("https://api.example.com/v4") and not is_shared_agent_url("http://127.0.0.1:9000/v1")
+
+    shared = Settings(data_dir=tmp_path, hermes_enabled=True, hermes_base_url="http://127.0.0.1:8642/v1", hermes_model="m")
+    assert build_hermes(shared) is None and "8642" in hermes_block_reason(shared)
+    half = Settings(data_dir=tmp_path, hermes_enabled=True, hermes_base_url="https://api.example.com/v4")
+    assert build_hermes(half) is None and "미설정" in hermes_block_reason(half)
+    direct = Settings(data_dir=tmp_path, hermes_enabled=True, hermes_base_url="https://api.example.com/v4", hermes_model="m")
+    assert build_hermes(direct) is not None and hermes_block_reason(direct) == ""
+
+    # A blocked helper is reported in the operations notes; the report still goes out.
+    blocked = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                       hermes_enabled=True, hermes_base_url="http://127.0.0.1:8642/v1", hermes_model="hermes-agent")
+    blocked.codex_bin = "definitely-not-installed-codex"
+    outcome = run_once(tmp_path, RecordingPost(), settings=blocked, llm=ScriptedLLM({"analyst": analyst_answer()}))
+    assert outcome.status == "sent" and "허비서 공용 통로(8642)" in outcome.messages[0]
+
+
+def test_helper_key_can_be_read_from_another_env_file(tmp_path, monkeypatch):
+    env_file = tmp_path / "other.env"
+    env_file.write_text("GLM_API_KEY=glm-test-value\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_API_KEY", raising=False)
+    monkeypatch.setenv("HERMES_API_KEY_FILE", str(env_file))
+    monkeypatch.setenv("HERMES_API_KEY_NAME", "GLM_API_KEY")
+    assert Settings.from_env().hermes_api_key == "glm-test-value"
 
 
 def test_momentum_baseline_is_a_rule_only_verdict():
@@ -1333,7 +1371,8 @@ def test_shadow_results_stay_out_of_prompts_and_telegram(tmp_path):
     hermes = ScriptedLLM(
         {"hermes_extract": {"candidates": []}, "hermes_shadow": {"outlook_5d": "비슷함", "outlook_20d": "비슷함", "key_cards": []}}
     )
-    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42")
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42",
+                        hermes_enabled=True, hermes_model="hermes-agent")
     post = RecordingPost()
     outcome = run_once(tmp_path, post, settings=settings, spec=spec, llm=llm, joker_llm=joker, hermes_llm=hermes)
     record = next(Store(tmp_path).iter_records())

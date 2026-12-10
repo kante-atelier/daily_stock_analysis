@@ -18,7 +18,9 @@ from .collector import EvidenceDeck, collect, fetch_original
 from .event_cards import add_correction_cards, add_financial_background
 from .hermes import MAX_DOCS_PER_STOCK, HermesDesk, momentum_baseline
 from .joker import AUDIT, COMMON_RISK, JokerBudget, JokerDesk, week_key
-from .llm import ApiBudget, LLMClient, UsageLedger, build_claude, build_hermes, build_joker, parse_prices
+from .llm import (
+    ApiBudget, LLMClient, UsageLedger, build_claude, build_hermes, build_joker, hermes_block_reason, parse_prices,
+)
 from .markets import MarketSpec, build_market
 from .models import market_key
 from .prompts import BUCKET_PROBABILITY
@@ -234,7 +236,9 @@ def run(
     else:
         llm = joker_llm = hermes_llm = None
 
-    hermes = HermesDesk(hermes_llm, settings.hermes_model, ledger)
+    hermes = HermesDesk(
+        hermes_llm, settings.hermes_model, ledger, off_reason="" if hermes_llm else hermes_block_reason(settings)
+    )
     _extract_filing_cards(spec, deck, hermes)
     joker: Optional[JokerDesk] = None
     if use_ai and settings.joker_backend != "off":

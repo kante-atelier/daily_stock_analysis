@@ -130,6 +130,9 @@ def _check_box(check: Dict[str, Any]) -> str:
 
 def _broadcast_pages(note: Dict[str, Any], terms: "_Terms", all_terms: List[Term]) -> List[str]:
     digest = note.get("broadcast") or {}
+    if digest.get("status") in ("no_videos", "failed") and digest.get("notes"):
+        return ['<section class="page broadcast"><h2>오늘의 방송</h2><ul class="small">'
+                + "".join(f"<li>{_e(line)}</li>" for line in digest["notes"]) + "</ul></section>"]
     if digest.get("status") != "ok":
         return []
     overview, picks = digest.get("overview", {}), digest.get("picks", {})

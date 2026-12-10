@@ -419,7 +419,7 @@ def run(
     broadcast: Dict[str, Any] = {}
     if settings.gemini_api_key:
         try:
-            broadcast = build_broadcast_desk(settings, llm, ledger).run(
+            broadcast = build_broadcast_desk(settings, llm, ledger, dry_run=dry_run).run(
                 trade_date, now, spec.securities, list(news.get("items", [])))
         except Exception as exc:  # reference material only: never fail the report
             logger.warning("Broadcast digest failed (ignored): %s", type(exc).__name__)

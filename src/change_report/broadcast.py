@@ -349,6 +349,7 @@ class BroadcastDesk:
     resolve_code: Optional[CodeResolver] = None
     list_filings: Optional[FilingLister] = None
     transcript: Optional[TranscriptFetcher] = None
+    dry_run: bool = False  # a preview reads and caches videos but never writes the picks ledger or check log
     notes: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -534,7 +535,7 @@ class BroadcastDesk:
         path = self.data_dir / "picks.json"
         stored = self._load("picks.json", None)
         if not isinstance(stored, list):
-            if path.exists():  # unreadable ledger: set it aside instead of writing over it
+            if path.exists() and not self.dry_run:  # unreadable ledger: set it aside instead of writing over it
                 path.replace(path.with_name(f"picks.unreadable-{day}.json"))
                 self.notes.append("유망주 원장을 읽지 못해 따로 보관하고 새로 시작함")
             stored = []
@@ -547,7 +548,8 @@ class BroadcastDesk:
                              "name": pick["name"], "code": code, "kind": pick["kind"], "speaker": pick["speaker"],
                              "affiliation": affiliation_of(pick["speaker"], speakers), "tone": pick["tone"],
                              "claim": pick["claim"], "has_numbers": pick["has_numbers"]})
-        self._save("picks.json", rows)
+        if not self.dry_run:
+            self._save("picks.json", rows)
         return rows
 
     def repeated(self, rows: List[Dict[str, Any]], trade_date: date) -> List[Dict[str, Any]]:
@@ -668,6 +670,8 @@ class BroadcastDesk:
             pick["check"] = {"verdict": verdict if verdict in CHECK_VERDICTS else "근거 확인 안 됨",
                              "lines": lines, "watch": watch, "facts": numbered, "date": trade_date.isoformat()}
             checked[pick["code"]] = pick["check"]
+        if self.dry_run:
+            return
         self._save("checks.json", {code: item for code, item in checked.items()
                                    if item.get("date", "") >= (trade_date - timedelta(days=60)).isoformat()})
 
@@ -687,7 +691,8 @@ class BroadcastDesk:
                 self.notes.append(f"방송 목록 확인 실패: {program.name}")
                 continue
             if not videos:
-                self.notes.append(f"오늘 올라온 영상 없음: {program.name}")
+                when = f"장 마감 뒤({program.window[0]}~{program.window[1]})" if program.window else "오늘"
+                self.notes.append(f"{program.name}: {when} 재생목록에 올라온 영상이 없어 이번에는 빠짐")
             for video in videos:
                 record = self.analyse(program, video, budget, trade_date)
                 if record:
@@ -772,6 +777,8 @@ def check_lines(check: Dict[str, Any]) -> List[str]:
 
 def render_messages(digest: Dict[str, Any], esc: Callable[[str], str]) -> List[str]:
     """Telegram text (used when the PDF cannot be sent)."""
+    if digest.get("status") in ("no_videos", "failed") and digest.get("notes"):
+        return ["<b>📺 오늘의 방송</b>\n" + "\n".join(f"• {esc(note)}" for note in digest["notes"])]
     if digest.get("status") != "ok":
         return []
     lines = [f"<b>📺 오늘의 방송 · {digest['date']}</b>", "※ 출연자 의견입니다. 판정에는 쓰지 않았습니다."]
@@ -797,6 +804,8 @@ def render_messages(digest: Dict[str, Any], esc: Callable[[str], str]) -> List[s
     if picks.get("warnings"):
         lines += ["", "<b>조심하라고 한 것</b>"] + [
             f"• {esc(item['name'])} · {esc(item['program'])}: {esc(item['claim'])}" for item in picks["warnings"][:5]]
+    if digest.get("notes"):
+        lines += ["", "<i>" + esc(" · ".join(digest["notes"])) + "</i>"]
     messages = ["\n".join(lines)]
     for program in digest.get("programs", []):
         body = [f"<b>📺 {esc(program['program'])}</b> · {esc(program['title'])}", program["url"]]
@@ -809,7 +818,7 @@ def render_messages(digest: Dict[str, Any], esc: Callable[[str], str]) -> List[s
 
 
 # -- default wiring ---------------------------------------------------------------------------
-def build_desk(settings: Any, llm: Any = None, ledger: Any = None) -> BroadcastDesk:
+def build_desk(settings: Any, llm: Any = None, ledger: Any = None, dry_run: bool = False) -> BroadcastDesk:
     from .providers.kr_dart import API_BASE, DartProvider
     from .providers.kr_price import _fdr_reader
 
@@ -847,7 +856,8 @@ def build_desk(settings: Any, llm: Any = None, ledger: Any = None) -> BroadcastD
         data_dir=settings.data_dir, gemini_api_key=settings.gemini_api_key, gemini_model=settings.broadcast_model,
         programs=parse_programs(settings.broadcast_programs), llm=llm, claude_model=settings.analysis_model,
         ledger=ledger, max_checks=settings.broadcast_max_checks, daily_minutes=settings.broadcast_daily_minutes,
-        max_video_minutes=settings.broadcast_max_video_minutes, monthly_tokens=settings.broadcast_monthly_tokens,
+        max_video_minutes=settings.broadcast_max_video_minutes, dry_run=dry_run,
+        monthly_tokens=settings.broadcast_monthly_tokens,
         price_reader=_fdr_reader, resolve_code=resolve,
         list_filings=filings,
     )

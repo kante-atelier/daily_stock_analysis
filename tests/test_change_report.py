@@ -635,7 +635,7 @@ def test_broadcast_digest_is_attached_after_verdict_is_logged(tmp_path, monkeypa
                 "programs": [],
             }
 
-    monkeypatch.setattr(runner, "build_broadcast_desk", lambda settings, llm, ledger: FakeDesk())
+    monkeypatch.setattr(runner, "build_broadcast_desk", lambda settings, llm, ledger, dry_run=False: FakeDesk())
     monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
     settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
                         hermes_enabled=False, gemini_api_key="k")

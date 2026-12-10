@@ -261,3 +261,29 @@ def test_monthly_cap_stops_only_the_billed_caption_path(tmp_path):
     digest = make_desk(tmp_path, web, transcript=lambda vid: [(0.0, "자막")]).run(DAY, NOW, [SAMSUNG])
     assert digest["status"] == "no_videos" and len(web.posts) == 1  # the video try only
     assert any("이번 달 자막 분석 한도" in note for note in digest["notes"])
+
+
+def test_preview_never_writes_the_picks_ledger_or_check_log(tmp_path):
+    closing = PROGRAMS[1].playlist_id
+    web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
+    llm = ScriptedLLM({"broadcast_check": {"verdict": "근거 맞음", "lines": [], "watch": ""}})
+    digest = make_desk(tmp_path, web, llm, dry_run=True).run(DAY, NOW, [SAMSUNG])
+    assert digest["status"] == "ok" and digest["picks"]["today"]
+    assert not (tmp_path / "broadcast" / "picks.json").exists()
+    assert not (tmp_path / "broadcast" / "checks.json").exists()
+    assert (tmp_path / "broadcast" / "videos" / "v1.json").exists()  # the paid-for analysis is still kept
+
+
+def test_missing_program_is_named_in_text_and_note(tmp_path):
+    from src.change_report.report import _esc
+    from src.change_report.stocknote.render import _broadcast_pages, _Terms
+
+    closing = PROGRAMS[1].playlist_id
+    web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
+    digest = make_desk(tmp_path, web).run(DAY, NOW, [SAMSUNG])
+    note = "마켓 브리핑: 장 마감 뒤(15:00~18:00) 재생목록에 올라온 영상이 없어 이번에는 빠짐"
+    assert note in digest["notes"] and note in "\n".join(bc.render_messages(digest, _esc))
+    empty = make_desk(tmp_path / "e", FakeWeb({})).run(DAY, NOW, [SAMSUNG])
+    assert empty["status"] == "no_videos" and note in bc.render_messages(empty, _esc)[0]
+    page = "".join(_broadcast_pages({"broadcast": empty, "stocks": []}, _Terms(), []))
+    assert "오늘의 방송" in page and "마켓 브리핑" in page

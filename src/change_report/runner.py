@@ -206,7 +206,7 @@ def run(
         # A closed day: the weekly edition on the last day of a weekend or long holiday, a one-line notice on a single one.
         closed = weekly_edition.run_closed_day(
             spec, settings, store, state, sender, archive, now, dry_run=dry_run, force=weekly,
-            wait=lambda day: _hold_until_send_time(spec, settings.send_time, day),
+            wait=lambda day: _hold_until_send_time(spec, settings.send_time, day, now),
         )
         if closed is not None:
             return RunOutcome(

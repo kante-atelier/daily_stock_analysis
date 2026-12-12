@@ -229,3 +229,72 @@ def test_a_planted_cross_sectional_effect_is_found():
     assert found["mom_12_1_top"]["horizons"]["20"]["status"] == backtest.ADOPTED
     assert found["mom_12_1_bottom"]["horizons"]["20"]["status"] == backtest.ADOPTED
     assert found["reversal_1m_bottom"]["horizons"]["20"]["status"] != backtest.ADOPTED
+
+
+def test_overseas_uses_only_the_us_session_before_the_korean_day_and_finds_a_planted_follow_through():
+    from src.change_report.signal_lab import overseas
+
+    rng = np.random.default_rng(11)
+    us_days = pd.bdate_range("2019-01-01", periods=1500)
+    us_close = 1000.0 * np.cumprod(1.0 + rng.normal(0.0, 0.02, len(us_days)))
+    us = pd.DataFrame({"Close": us_close}, index=us_days)
+    us_change = pd.Series(us_close, index=us_days).pct_change()
+    kr_days = us_days[1:]  # each Korean day follows one US day
+    previous_us = us_change.shift(0).reindex(us_days).iloc[:-1].values  # US change of the day before each Korean day
+    intraday = 0.3 * np.nan_to_num(previous_us) + rng.normal(0.0, 0.01, len(kr_days))  # planted follow-through
+    gap = 0.5 * np.nan_to_num(previous_us)
+    open_, close, last = [], [], 10000.0
+    for g, move in zip(gap, intraday):  # each open builds on the real previous close
+        o = last * (1.0 + g)
+        last = o * (1.0 + move)
+        open_.append(o)
+        close.append(last)
+    stock = pd.DataFrame({"Open": open_, "Close": close}, index=kr_days)
+    night = overseas.us_overnight(us, kr_days)
+    assert night.iloc[5] == pytest.approx(us_change.iloc[5] * 100.0)  # Korean day 5 = US day 6, sees US day 5
+    found = overseas.study(stock, None, us, rules=REGISTRY["rules"])
+    assert found["correlation"]["gap"]["all"] > 0.9 and found["correlation"]["open_1"]["all"] > 0.4
+    up = found["events"]["us_up_big"]["horizons"]["1"]
+    assert up["status"] == "adopted" and up["difference_pct"] > 0.5 and up["measure"] == "open_1"
+
+
+def test_eras_places_today_on_the_internet_path_by_time_and_by_gain():
+    from src.change_report.signal_lab import eras
+
+    days = pd.bdate_range("1995-08-09", "2026-12-11")
+    close = pd.Series(100.0, index=days)
+    rise = days[(days >= "1995-08-09") & (days <= "2000-03-10")]
+    close.loc[rise] = np.linspace(100.0, 600.0, len(rise))  # +500% to the planted peak
+    fall = days[(days > "2000-03-10") & (days <= "2002-10-09")]
+    close.loc[fall] = np.linspace(590.0, 150.0, len(fall))
+    close.loc[days > "2002-10-09"] = 150.0
+    ai = days[days >= "2022-11-30"]
+    close.loc[ai] = np.linspace(150.0, 450.0, len(ai))  # +200% so far
+    found = eras.compare({"test": close})["series"]["test"]
+    assert found["internet"]["peak"] == "2000-03-10" and found["internet"]["gain_to_peak_pct"] == pytest.approx(500.0)
+    assert found["internet"]["fall_after_peak_pct"] == pytest.approx(-75.0, abs=0.1)
+    assert found["ai"]["gain_pct"] == pytest.approx(200.0)
+    # +200% came 40% of the way up the internet rise (the planted rise is a straight line)
+    assert found["analog"]["by_gain"]["sessions_in"] == pytest.approx(0.4 * found["internet"]["sessions_to_peak"], abs=2)
+    assert found["analog"]["by_time"]["sessions_left_to_peak"] == found["internet"]["sessions_to_peak"] - found["ai"]["sessions"]
+
+
+def test_regimes_find_an_edge_that_only_lives_in_the_ai_era_and_follow_it_without_hindsight():
+    from src.change_report.signal_lab import regimes
+
+    start = DAYS.get_indexer([pd.Timestamp("2022-11-30")], method="bfill")[0]
+    frames = {}
+    for code in range(1, 61):
+        early, late = make_stock(code), make_stock(code, rebound=0.008)
+        scale = early["Close"].iloc[start - 1] / late["Open"].iloc[start]
+        frames[f"{code:06d}"] = pd.concat([early.iloc[:start], late.iloc[start:] * scale])
+    index = make_stock(999)
+    panel = backtest.build_panel(frames, REGISTRY)
+    found = regimes.run(panel, REGISTRY, index)
+    line = found["timeline"]["drop5_day"]["5"]
+    assert line["2023H2"]["edge_pct"] > 0.5 and abs(line["2020H1"]["edge_pct"]) < 0.5
+    assert found["states"]["ai_era"]["drop5_day"]["5"]["status"] == backtest.ADOPTED
+    assert found["states"]["pre_ai"]["drop5_day"]["5"]["status"] != backtest.ADOPTED
+    assert found["now"]["drop5_day"]["5"]["state"] in ("holding", "fading")
+    groups = found["follow"]["5"]["groups"]
+    assert groups["holding"]["cases"] > 0 and groups["holding"]["next_edge_pct"] > groups["not_alive"]["next_edge_pct"]

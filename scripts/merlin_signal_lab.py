@@ -9,6 +9,9 @@ python scripts/merlin_signal_lab.py audit            # faults in the saved price
 python scripts/merlin_signal_lab.py backtest         # test every registered technique -> base_rates.json
 python scripts/merlin_signal_lab.py daily            # today's firings across the universe, and which techniques still work
 python scripts/merlin_signal_lab.py pages --out DIR  # write the 멀린 테크놀로지 pages under DIR
+python scripts/merlin_signal_lab.py overseas         # US chip/AI stocks overnight -> Samsung, SK hynix next day
+python scripts/merlin_signal_lab.py regimes          # when each technique worked, by half-year and market state
+python scripts/merlin_signal_lab.py eras             # internet era vs AI era on Nasdaq, SOX, KOSPI, Samsung
 
 No AI is called and nothing is sent. Files go under <data dir>/signal_lab/.
 """
@@ -78,9 +81,86 @@ def fetch(lab: Path, top: int, years: int, watchlist) -> int:
     return 0 if len(failed) <= len(codes) // 10 else 1
 
 
+def _us_history(symbol: str):
+    import yfinance as yf
+
+    frame = yf.Ticker(symbol).history(period="max", auto_adjust=True)
+    if frame is None or not len(frame):
+        return None
+    if frame.index.tz is not None:
+        frame.index = frame.index.tz_localize(None)
+    frame.index = frame.index.normalize()
+    return frame[["Open", "High", "Low", "Close", "Volume"]]
+
+
+def overseas_study(lab: Path, settings, rules) -> int:
+    import pandas as pd
+
+    from src.change_report.signal_lab import overseas
+
+    us_dir = lab / "us"
+    us_dir.mkdir(parents=True, exist_ok=True)
+    us = {}
+    for symbol in overseas.US_SYMBOLS:
+        try:
+            frame = _us_history(symbol)
+        except Exception as exc:
+            logger.warning("US fetch failed for %s: %s", symbol, type(exc).__name__)
+            frame = None
+        if frame is None:
+            continue
+        frame.to_csv(us_dir / f"{symbol.lstrip('^')}.csv")
+        us[symbol] = frame
+    index_path = lab / "index.csv"
+    index = pd.read_csv(index_path, index_col=0, parse_dates=True) if index_path.exists() else None
+    names = dict(settings.watchlist)
+    out = {"ai_era_start": overseas.AI_ERA_START, "us_names": overseas.US_SYMBOLS, "stocks": {}}
+    for code in ("005930", "000660"):
+        path = lab / "prices" / f"{code}.csv"
+        if not path.exists():
+            logger.warning("No price table for %s: run fetch first", code)
+            continue
+        stock = pd.read_csv(path, index_col=0, parse_dates=True)
+        out["stocks"][code] = {"name": names.get(code, code), "against": {
+            symbol: overseas.study(stock, index, frame, rules=rules) for symbol, frame in us.items()}}
+    out["generated_on"] = date.today().isoformat()
+    _save(lab / "overseas.json", out)
+    logger.info("Overseas study: %d US series, %d Korean stocks", len(us), len(out["stocks"]))
+    return 0 if us and out["stocks"] else 1
+
+
+def era_study(lab: Path) -> int:
+    import FinanceDataReader as fdr
+
+    from src.change_report.signal_lab import eras
+
+    series = {}
+    for label, symbol in (("나스닥", "^IXIC"), ("필라델피아 반도체지수", "^SOX")):
+        try:
+            frame = _us_history(symbol)
+        except Exception as exc:
+            logger.warning("Era fetch failed for %s: %s", symbol, type(exc).__name__)
+            frame = None
+        if frame is not None:
+            series[label] = frame["Close"]
+    for label, symbol in (("코스피", "KS11"), ("삼성전자", "005930"), ("SK하이닉스", "000660")):
+        try:
+            frame = fdr.DataReader(symbol, "1990-01-01")
+        except Exception as exc:
+            logger.warning("Era fetch failed for %s: %s", symbol, type(exc).__name__)
+            frame = None
+        if frame is not None and len(frame):
+            series[label] = frame["Close"]
+    result = eras.compare(series)
+    result["generated_on"] = date.today().isoformat()
+    _save(lab / "eras.json", result)
+    logger.info("Era comparison on %d series", len(series))
+    return 0 if series else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Merlin signal lab")
-    parser.add_argument("command", choices=("fetch", "audit", "backtest", "daily", "pages"))
+    parser.add_argument("command", choices=("fetch", "audit", "backtest", "daily", "pages", "overseas", "eras", "regimes"))
     parser.add_argument("--top", type=int, default=200, help="fetch: how many of the largest KOSPI stocks")
     parser.add_argument("--years", type=int, default=10, help="fetch: years of history")
     parser.add_argument("--date", default="", help="daily: trade date (default: the last date in the index table)")
@@ -107,6 +187,10 @@ def main() -> int:
 
     if args.command == "fetch":
         return fetch(lab, args.top, args.years, settings.watchlist)
+    if args.command == "overseas":
+        return overseas_study(lab, settings, registry["rules"])
+    if args.command == "eras":
+        return era_study(lab)
 
     frames = _load_frames(lab / "prices")
     if not frames:
@@ -128,6 +212,15 @@ def main() -> int:
                       if row["status"] == backtest.ADOPTED)
         logger.info("Tested %d hypotheses on %d stocks, %d adopted", results.get("hypotheses_tested", 0),
                     results["universe"], adopted)
+    elif args.command == "regimes":
+        from src.change_report.signal_lab import regimes
+
+        index_path = lab / "index.csv"
+        index = pd.read_csv(index_path, index_col=0, parse_dates=True) if index_path.exists() else None
+        found = regimes.run(backtest.build_panel(frames, registry), registry, index)
+        found["generated_on"] = date.today().isoformat()
+        _save(lab / "regimes.json", found)
+        logger.info("Regimes: %d half-years, %d state hypotheses", len(found["periods"]), found.get("state_hypotheses", 0))
     elif args.command == "daily":
         last = max(frame.index.max() for frame in frames.values()).date()
         trade_date = date.fromisoformat(args.date) if args.date else last

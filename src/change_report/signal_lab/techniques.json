@@ -1,0 +1,579 @@
+{
+  "version": 3,
+  "registered": "2026-12-12",
+  "horizons": [
+    1,
+    5,
+    20
+  ],
+  "rules": {
+    "costs": {
+      "sell_tax_pct": 0.2,
+      "commission_pct_per_side": 0.015,
+      "slippage_pct_per_side": 0.05,
+      "note": "코스피 매도 시 증권거래세 0.05% + 농어촌특별세 0.15% (2026-01-01 양도분부터). 수수료와 호가 차이는 가정값이며 선장의 실제 증권사 값으로 바꾼다."
+    },
+    "action_multiple": 2.0,
+    "split": {
+      "discovery_share": 0.7
+    },
+    "adopt": {
+      "min_t_registered": 2.0,
+      "min_t_generated": 3.0,
+      "min_events_validation": 100
+    },
+    "retire": {
+      "recent_events": 100
+    },
+    "sizing": {
+      "min_calls": 30,
+      "kelly_fraction": 0.5,
+      "cap": 0.25,
+      "default_ratio": {
+        "높음": 3,
+        "보통": 2,
+        "낮음": 1
+      }
+    },
+    "cross_section": {
+      "share": 0.2,
+      "min_names": 50
+    }
+  },
+  "techniques": {
+    "rsi14_le30": {
+      "name": "RSI 30 이하 진입",
+      "definition": "14일 RSI가 30 이하로 내려온 첫날(전날은 30 초과).",
+      "hypothesis": "단기간에 많이 팔린 종목은 되돌아 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_rsi",
+      "version": 1,
+      "params": {
+        "period": 14,
+        "level": 30
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "rsi14_ge70": {
+      "name": "RSI 70 이상 진입",
+      "definition": "14일 RSI가 70 이상으로 올라온 첫날(전날은 70 미만).",
+      "hypothesis": "단기간에 많이 오른 종목은 되돌아 내린다.",
+      "expect": "down",
+      "reason_tag": "chart_rsi",
+      "version": 1,
+      "params": {
+        "period": 14,
+        "level": 70
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "bb_lower_break": {
+      "name": "볼린저 하단 이탈",
+      "definition": "종가가 20일 이동평균 − 표준편차 2배 아래로 내려간 첫날.",
+      "hypothesis": "밴드 아래로 벗어난 가격은 밴드 안으로 돌아온다.",
+      "expect": "up",
+      "reason_tag": "chart_bollinger",
+      "version": 1,
+      "params": {
+        "period": 20,
+        "width": 2.0
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "bb_upper_break": {
+      "name": "볼린저 상단 돌파",
+      "definition": "종가가 20일 이동평균 + 표준편차 2배 위로 올라간 첫날.",
+      "hypothesis": "밴드 위로 벗어난 가격은 밴드 안으로 돌아온다.",
+      "expect": "down",
+      "reason_tag": "chart_bollinger",
+      "version": 1,
+      "params": {
+        "period": 20,
+        "width": 2.0
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "ma20_cross_up": {
+      "name": "20일선 상향 돌파",
+      "definition": "종가가 20일 이동평균 위로 올라선 첫날.",
+      "hypothesis": "단기 추세가 위로 바뀌면 이어진다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "period": 20
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "ma20_cross_down": {
+      "name": "20일선 하향 이탈",
+      "definition": "종가가 20일 이동평균 아래로 내려간 첫날.",
+      "hypothesis": "단기 추세가 아래로 바뀌면 이어진다.",
+      "expect": "down",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "period": 20
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "ma60_cross_up": {
+      "name": "60일선 상향 돌파",
+      "definition": "종가가 60일 이동평균 위로 올라선 첫날.",
+      "hypothesis": "중기 추세가 위로 바뀌면 이어진다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "period": 60
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "ma60_cross_down": {
+      "name": "60일선 하향 이탈",
+      "definition": "종가가 60일 이동평균 아래로 내려간 첫날.",
+      "hypothesis": "중기 추세가 아래로 바뀌면 이어진다.",
+      "expect": "down",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "period": 60
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "high20_breakout": {
+      "name": "20일 신고가",
+      "definition": "종가가 직전 20거래일의 최고가를 넘어선 첫날.",
+      "hypothesis": "신고가를 낸 종목은 더 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 20
+      },
+      "origin": "turtle_donchian",
+      "registered": "2026-12-12"
+    },
+    "drop5_day": {
+      "name": "하루 5% 이상 급락",
+      "definition": "종가가 전날 종가보다 5% 이상 내린 날.",
+      "hypothesis": "하루 급락은 지나친 반응이라 며칠 안에 일부 되돌린다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "drop_pct": 5.0
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "volume_spike_up": {
+      "name": "거래량 급증 상승",
+      "definition": "거래량이 직전 20일 평균의 3배 이상이고 종가가 전날보다 오른 날.",
+      "hypothesis": "거래가 몰리며 오른 종목은 더 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 20,
+        "multiple": 3.0
+      },
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "rsi6_adx_reversal": {
+      "name": "RSI 과매도 + 추세 약함",
+      "definition": "6일 RSI가 30 미만이고 14일 ADX가 20 미만인 구간에 처음 들어온 날.",
+      "hypothesis": "뚜렷한 추세 없이 많이 팔린 종목은 되돌아 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_rsi",
+      "version": 1,
+      "params": {
+        "rsi_period": 6,
+        "rsi_below": 30,
+        "adx_period": 14,
+        "adx_below": 20
+      },
+      "origin": "rsi_mean_reversion",
+      "registered": "2026-12-12"
+    },
+    "bb_squeeze_breakout": {
+      "name": "볼린저 수축 뒤 돌파",
+      "definition": "전날 밴드 폭이 직전 60일의 하위 25% 안이고, 오늘 종가가 밴드 안 위치 75% 이상이며 거래량이 직전 5일 평균의 1.5배 이상인 첫날.",
+      "hypothesis": "변동이 줄어든 뒤 거래가 붙으며 위로 터지면 추세가 시작된다.",
+      "expect": "up",
+      "reason_tag": "chart_bollinger",
+      "version": 1,
+      "params": {
+        "period": 20,
+        "width": 2.0,
+        "lookback": 60,
+        "quantile": 0.25,
+        "percent_b": 0.75,
+        "volume_multiple": 1.5
+      },
+      "origin": "bollinger_squeeze",
+      "registered": "2026-12-12"
+    },
+    "bottom_volume": {
+      "name": "바닥권 거래량 급증",
+      "definition": "직전 20일 고가에서 저가까지 15% 넘게 내린 상태에서, 거래량이 직전 5일 평균의 3배를 넘고 종가가 시가보다 높은 날.",
+      "hypothesis": "오래 내린 뒤 거래가 몰리며 양봉이 나오면 반전한다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 20,
+        "decline_pct": 15.0,
+        "volume_multiple": 3.0
+      },
+      "origin": "bottom_volume",
+      "registered": "2026-12-12"
+    },
+    "box_bottom": {
+      "name": "박스권 하단",
+      "definition": "직전 60일 고가와 저가의 폭이 5~20%인 박스에서 종가가 박스 아래쪽 20% 안으로 들어온 첫날.",
+      "hypothesis": "박스 하단에서는 지지를 받고 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 60,
+        "min_width_pct": 5.0,
+        "max_width_pct": 20.0,
+        "zone": 0.2
+      },
+      "origin": "box_oscillation",
+      "registered": "2026-12-12"
+    },
+    "box_top": {
+      "name": "박스권 상단",
+      "definition": "직전 60일 고가와 저가의 폭이 5~20%인 박스에서 종가가 박스 위쪽 20% 안으로 들어온 첫날.",
+      "hypothesis": "박스 상단에서는 저항을 받고 내린다.",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 60,
+        "min_width_pct": 5.0,
+        "max_width_pct": 20.0,
+        "zone": 0.2
+      },
+      "origin": "box_oscillation",
+      "registered": "2026-12-12"
+    },
+    "bull_alignment": {
+      "name": "정배열 시작",
+      "definition": "5일선 ≥ 10일선 ≥ 20일선이고 20일선이 5거래일 전보다 높은 상태가 시작된 첫날.",
+      "hypothesis": "이동평균이 정배열이 되면 오름세가 이어진다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "slope_sessions": 5
+      },
+      "origin": "bull_trend",
+      "registered": "2026-12-12"
+    },
+    "ma5_10_golden_cross": {
+      "name": "5·10일선 골든크로스",
+      "definition": "5일선이 10일선을 위로 넘은 날. 거래량이 직전 5일 평균의 1.2배 이상이고 종가가 10일선에서 5% 안.",
+      "hypothesis": "거래가 붙은 단기 골든크로스 뒤에는 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "fast": 5,
+        "slow": 10,
+        "volume_multiple": 1.2,
+        "max_gap_pct": 5.0
+      },
+      "origin": "ma_golden_cross",
+      "registered": "2026-12-12"
+    },
+    "ma10_20_golden_cross": {
+      "name": "10·20일선 골든크로스",
+      "definition": "10일선이 20일선을 위로 넘은 날.",
+      "hypothesis": "느린 골든크로스는 더 믿을 만한 상승 신호다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "fast": 10,
+        "slow": 20,
+        "volume_multiple": 0.0,
+        "max_gap_pct": 100.0
+      },
+      "origin": "ma_golden_cross",
+      "registered": "2026-12-12"
+    },
+    "momentum_quality": {
+      "name": "모멘텀 + 낮은 변동",
+      "definition": "20일·60일 수익률이 모두 플러스이고, 60일 최대 낙폭이 15% 이내, 20일 연환산 변동성이 45% 이하인 상태가 시작된 첫날.",
+      "hypothesis": "조용히 꾸준히 오르는 종목은 계속 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "max_drawdown_pct": 15.0,
+        "max_volatility_pct": 45.0
+      },
+      "origin": "momentum_quality",
+      "registered": "2026-12-12"
+    },
+    "one_yang_three_yin": {
+      "name": "양봉 하나에 음봉 셋",
+      "definition": "몸통 2% 넘는 양봉 뒤 사흘 동안 첫날 몸통 안에서 종가가 형성되고 저가가 첫날 시가를 깨지 않으며, 닷새째 양봉이 첫날 종가를 넘은 날.",
+      "hypothesis": "큰 양봉 뒤 얕은 조정을 끝내고 다시 오르면 추세가 이어진다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "body_pct": 2.0
+      },
+      "origin": "one_yang_three_yin",
+      "registered": "2026-12-12"
+    },
+    "shrink_pullback": {
+      "name": "거래량 줄며 눌림",
+      "definition": "정배열(5일선 > 10일선 > 20일선)에서 종가가 5일선의 1% 위와 10일선의 2% 아래 사이로 내려오고 거래량이 직전 5일 평균의 70% 미만인 첫날.",
+      "hypothesis": "오름세 속에서 거래 없이 눌린 자리는 좋은 매수 자리다.",
+      "expect": "up",
+      "reason_tag": "chart_ma",
+      "version": 1,
+      "params": {
+        "volume_multiple": 0.7
+      },
+      "origin": "shrink_pullback",
+      "registered": "2026-12-12"
+    },
+    "volume_breakout": {
+      "name": "거래량 실린 돌파",
+      "definition": "종가가 직전 20일 고가를 넘고, 거래량이 직전 5일 평균의 2배를 넘으며, 종가가 그날 가격 범위의 위쪽 30% 안이고 5일선에서 5% 안인 날.",
+      "hypothesis": "거래가 실린 저항 돌파는 진짜 돌파라 더 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "lookback": 20,
+        "volume_multiple": 2.0,
+        "close_zone": 0.3,
+        "max_gap_pct": 5.0
+      },
+      "origin": "volume_breakout",
+      "registered": "2026-12-12"
+    },
+    "vcp_breakout": {
+      "name": "변동 수축 뒤 돌파(VCP)",
+      "definition": "종가가 20일선·60일선 위, 20일선 상승, 60일 수익률 플러스, 60일 고가에서 12% 안. 직전 10일 평균 변동폭이 그 앞 20일의 70% 미만이고, 오늘 직전 20일 고가를 거래량 1.5배 이상으로 넘은 날.",
+      "hypothesis": "오름세 종목이 변동을 줄이며 쉬다가 돌파하면 크게 오른다.",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "near_high_pct": 12.0,
+        "contraction": 0.7,
+        "volume_multiple": 1.5
+      },
+      "origin": "vcp_breakout",
+      "registered": "2026-12-12"
+    },
+    "mom_12_1_top": {
+      "name": "12-1개월 모멘텀 상위",
+      "definition": "최근 1개월을 뺀 지난 12개월 수익률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "지난 1년 많이 오른 종목이 다음 달에도 더 오른다 (Jegadeesh·Titman 1993).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "mom_12_1",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "mom_12_1_bottom": {
+      "name": "12-1개월 모멘텀 하위",
+      "definition": "최근 1개월을 뺀 지난 12개월 수익률이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "지난 1년 많이 내린 종목이 다음 달에도 더 내린다 (Jegadeesh·Titman 1993).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "mom_12_1",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1m_bottom": {
+      "name": "1개월 반전: 많이 내린 종목",
+      "definition": "지난 21거래일 수익률이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "한 달 동안 많이 내린 종목은 다음 달에 되돌아 오른다 (Jegadeesh 1990).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_21",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1m_top": {
+      "name": "1개월 반전: 많이 오른 종목",
+      "definition": "지난 21거래일 수익률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "한 달 동안 많이 오른 종목은 다음 달에 되돌아 내린다 (Jegadeesh 1990).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_21",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1w_bottom": {
+      "name": "1주 반전: 많이 내린 종목",
+      "definition": "지난 5거래일 수익률이 종목군 하위 20%인 종목. 매주 마지막 거래일에 고른다.",
+      "hypothesis": "한 주 동안 많이 내린 종목은 다음 주에 되돌아 오른다 (Lehmann 1990).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_5",
+        "side": "bottom",
+        "rebalance": "week"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1w_top": {
+      "name": "1주 반전: 많이 오른 종목",
+      "definition": "지난 5거래일 수익률이 종목군 상위 20%인 종목. 매주 마지막 거래일에 고른다.",
+      "hypothesis": "한 주 동안 많이 오른 종목은 다음 주에 되돌아 내린다 (Lehmann 1990).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_5",
+        "side": "top",
+        "rebalance": "week"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "low_volatility": {
+      "name": "저변동성",
+      "definition": "지난 60거래일 일별 변동성이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "덜 출렁이는 종목이 위험에 비해, 그리고 절대 수익으로도 더 낫다 (Ang 외 2006).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "vol_60",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "high_volatility": {
+      "name": "고변동성",
+      "definition": "지난 60거래일 일별 변동성이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "많이 출렁이는 종목은 다음 달 수익이 나쁘다 (Ang 외 2006).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "vol_60",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "near_52w_high": {
+      "name": "52주 신고가 근접",
+      "definition": "종가가 지난 252거래일 최고가에 가장 가까운 상위 20% 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "52주 신고가 가까이 있는 종목이 더 오른다 (George·Hwang 2004).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "high_252",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "far_52w_high": {
+      "name": "52주 신고가에서 멂",
+      "definition": "종가가 지난 252거래일 최고가에서 가장 먼 하위 20% 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "52주 신고가에서 멀리 떨어진 종목은 더 내린다 (George·Hwang 2004).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "high_252",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "lottery_max": {
+      "name": "복권형 종목",
+      "definition": "지난 21거래일 중 하루 최대 상승률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "최근에 하루 급등이 있었던 종목은 비싸게 사져서 다음 달 수익이 나쁘다 (Bali·Cakici·Whitelaw 2011).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "max_21",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    }
+  },
+  "not_price_rules": {
+    "chan_theory": "전론(缠论): 파동의 획·선분·중심을 사람이 해석해야 해서 규칙으로 고정할 수 없음",
+    "wave_theory": "엘리어트 파동: 지금이 몇 번째 파동인지가 해석에 달려 있음",
+    "dragon_head": "주도주: 업종 분류와 업종별 순위 자료가 필요",
+    "hot_theme": "테마: 뉴스·정책 자료가 필요",
+    "emotion_cycle": "심리 주기: 시장 전체 심리·회전율 자료가 필요",
+    "event_driven": "사건: 공시·실적 자료가 필요 (공시 카드로 따로 다룸)",
+    "expectation_repricing": "기대 재평가: 실적 전망치 자료가 필요",
+    "growth_quality": "성장의 질: 재무제표 자료가 필요 (재무 배경 카드로 따로 다룸)"
+  },
+  "needs_other_data": {
+    "earnings_drift": "실적 발표 뒤 주가 표류(PEAD): 실적 발표일과 예상 대비 실적이 필요. DART 공시 자료와 묶어 다음 순서에서 시험"
+  }
+}

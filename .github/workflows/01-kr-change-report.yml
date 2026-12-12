@@ -1,0 +1,80 @@
+name: KR change report (manual backup)
+
+# The daily run happens on the owner's Mac (scripts/merlin_macos.sh). This
+# workflow is a manual backup only; it needs ANTHROPIC_API_KEY (pay per token).
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run now even outside report hours (reports the last finished session; may re-send)'
+        type: boolean
+        default: true
+      dry_run:
+        description: 'Preview in the run log only: no Telegram, no verdict log'
+        type: boolean
+        default: false
+      no_ai:
+        description: 'Skip AI analysis (data check only, no AI cost)'
+        type: boolean
+        default: false
+
+# Nothing is written back to the repository: this fork is public, and verdict
+# records are personal data that stay on the owner's computer. A manual run
+# here keeps no history (no duplicate-send check, no carried verdicts).
+permissions:
+  contents: read
+
+concurrency:
+  group: kr-change-report
+  cancel-in-progress: false
+
+env:
+  DATA_DIR: data/change_report
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements-change-report.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-change-report.txt
+
+      - name: Run change report
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CHANGE_REPORT_LLM_BACKEND: anthropic_api
+          CHANGE_REPORT_KR_WATCHLIST: ${{ vars.CHANGE_REPORT_KR_WATCHLIST }}
+          CHANGE_REPORT_ANALYSIS_MODEL: ${{ vars.CHANGE_REPORT_ANALYSIS_MODEL }}
+          CHANGE_REPORT_BIG_EVENT_MODEL: ${{ vars.CHANGE_REPORT_BIG_EVENT_MODEL }}
+          CHANGE_REPORT_MODEL_FALLBACKS: ${{ vars.CHANGE_REPORT_MODEL_FALLBACKS }}
+          CHANGE_REPORT_API_MONTHLY_CAP_USD: ${{ vars.CHANGE_REPORT_API_MONTHLY_CAP_USD }}
+          CHANGE_REPORT_DEBATE_MODE: ${{ vars.CHANGE_REPORT_DEBATE_MODE }}
+          # The joker (Codex CLI) and Hermes live on the owner's computer only.
+          JOKER_BACKEND: "off"
+          HERMES_ENABLED: "false"
+          # No PDF note here (no browser, no archive): the plain text report is sent at once.
+          STOCKNOTE_ENABLED: "false"
+          CHANGE_REPORT_SEND_TIME: "off"
+          CHANGE_REPORT_DATA_DIR: ${{ env.DATA_DIR }}
+          FORCE: ${{ inputs.force }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NO_AI: ${{ inputs.no_ai }}
+        run: |
+          args=()
+          [ "$FORCE" = "true" ] && args+=(--force)
+          [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+          [ "$NO_AI" = "true" ] && args+=(--no-ai)
+          python scripts/kr_change_report.py "${args[@]}"

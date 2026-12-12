@@ -1,0 +1,11 @@
+{
+  "_comment": "Meeting dates that institutions publish once a year. Add next year's rows when the schedule comes out; a year with no rows is reported in the weekly edition as not checked.",
+  "events": [
+    {"id": "fomc", "name": "미국 금리 결정 회의(FOMC) 결과 발표, 한국 시간 다음 날 새벽", "source": "미국 연준",
+     "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", "checked": "2026-12-11",
+     "dates": ["2026-12-09", "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17"]},
+    {"id": "bok", "name": "한국은행 금융통화위원회 기준금리 결정", "source": "한국은행",
+     "url": "https://www.bok.or.kr/portal/singl/crncyPolicyDrcMtg/listYear.do?menuNo=200755", "checked": "2026-12-11",
+     "dates": ["2027-01-14", "2027-02-25", "2027-04-09", "2027-05-27", "2027-07-15", "2027-08-26", "2027-10-15", "2027-11-25"]}
+  ]
+}

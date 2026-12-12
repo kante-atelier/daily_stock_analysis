@@ -12,6 +12,9 @@ computer; the note carries only an AI summary, the outlet name and the link.
 
 Numbers in a summary must appear in the article text itself; a sentence with a
 number the article does not contain is dropped.
+
+Only a few important stories are carried, each once whichever outlets report it
+(``news_picks``); articles on the same event stay in note.json under ``also``.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from urllib.robotparser import RobotFileParser
 import requests
 
 from ..llm import LLMError
+from .news_picks import MARKET, MINE, Story, group_titles, pick_stories
 from .sources import ALLOWED
 
 logger = logging.getLogger(__name__)
@@ -41,7 +45,7 @@ MIN_PARAGRAPH = 40
 # Lines that are site furniture, not article text (copyright notice, 한국경제 login banner).
 BOILERPLATE_MARKERS = ("무단", "재배포", "로그인하고 더 다양한 뉴스 서비스")
 MARKET_WORDS = (
-    "코스피", "코스닥", "증시", "주가", "외국인", "기관", "환율", "금리", "반도체", "유가", "공매도",
+    "코스피", "코스닥", "증시", "주가", "외국인", "환율", "금리", "반도체", "유가", "공매도",
     "실적", "영업이익", "수출", "한국은행", "연준", "FOMC", "배당", "IPO", "상장",
 )
 NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -51,13 +55,13 @@ SUMMARY_SYSTEM = """당신은 멀린의 기사 요약 담당입니다. 주어진
 - 기사에 있는 내용만 씁니다. 기억이나 다른 자료를 보태지 않습니다.
 - 사실과 기사 속 누군가의 의견·전망을 구분합니다. 의견은 "기사에 인용된 OO는 ~라고 봤습니다"처럼 누구의 말인지 밝힙니다.
 - 숫자는 기사에 나온 그대로만 씁니다. 계산하거나 반올림하지 않습니다.
-- 요약 문장은 세 개 이하, 각 문장은 짧게. 기사 문장을 길게 그대로 옮기지 않습니다.
+- 요약 문장은 두 개 이하, 각 문장은 짧게. 첫 문장에 가장 중요한 사실을 씁니다. 기사 문장을 길게 그대로 옮기지 않습니다.
 - stocks에는 기사가 직접 다룬 종목 이름만, 주어진 관심 종목 목록 안에서 고릅니다."""
 
 SUMMARY_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "summary": {"type": "array", "items": {"type": "string"}, "maxItems": 2},
         "stocks": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["summary", "stocks"],
@@ -76,11 +80,15 @@ class NewsItem:
     body_used: bool = False
     body_allowed: bool = False
     problems: List[str] = field(default_factory=list)
+    also: List[Dict[str, str]] = field(default_factory=list)  # same story, not shown
+    why: str = ""  # why the AI picked it
+    section: str = ""  # 내 종목 | 주식시장
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "outlet": self.outlet, "title": self.title, "url": self.url, "published": self.published,
             "summary": list(self.summary), "stocks": list(self.stocks), "body_used": self.body_used,
+            "also": list(self.also), "why": self.why, "section": self.section,
         }
 
 
@@ -195,9 +203,19 @@ def unsupported_numbers(sentence: str, article: str) -> List[str]:
     return [number for number in numbers_in(sentence) if number not in known]
 
 
+def mentions(word: str, text: str) -> bool:
+    """``word`` is in the text. A short Latin name (GS) must stand alone: GS샵 or GS건설 is another company."""
+    if not word:
+        return False
+    if not re.fullmatch(r"[A-Za-z]{1,2}", word):
+        return word in text
+    particle = r"(?:은|는|이|가|을|를|의|와|과|도|에|에서|로)?"
+    return bool(re.search(rf"(?<![0-9A-Za-z가-힣]){word}{particle}(?![0-9A-Za-z가-힣&])", text))
+
+
 def is_relevant(title: str, description: str, names: Iterable[str]) -> bool:
     text = f"{title} {description}"
-    return any(name and name in text for name in names) or any(word in text for word in MARKET_WORDS)
+    return any(mentions(name, text) for name in names) or any(word in text for word in MARKET_WORDS)
 
 
 class RobotsCache:
@@ -235,7 +253,7 @@ class NewsDesk:
         model: str = "",
         ledger: Any = None,
         http_get: Optional[Callable[..., Any]] = None,
-        max_articles: int = 12,
+        max_articles: int = 6,
         keywords: Optional[Dict[str, List[str]]] = None,
     ):
         self.outlets = news_outlets(registry)
@@ -247,6 +265,7 @@ class NewsDesk:
         self._get = http_get or requests.get
         self.robots = RobotsCache(self._get)
         self.max_articles = max_articles
+        self.carried: List[str] = []  # titles in the last note, so the AI does not pick them again
         self.notes: List[str] = []
 
     def _fetch(self, url: str) -> Optional[str]:
@@ -270,10 +289,10 @@ class NewsDesk:
 
     def tracked_stocks(self, text: str, names: List[str]) -> List[str]:
         """Stocks whose name or tracking words appear in the text."""
-        return [name for name in names if any(word in text for word in [name] + self.keywords.get(name, []))]
+        return [name for name in names if any(mentions(word, text) for word in [name] + self.keywords.get(name, []))]
 
     def headlines(self, since: datetime, until: datetime, names: List[str]) -> List[NewsItem]:
-        """New, relevant items from every allowed outlet, newest first, without duplicates."""
+        """New, relevant stories from every allowed outlet: the important ones, each once."""
         seen, found = set(), []
         words = self._words(names)
         for outlet in self.outlets:
@@ -294,11 +313,41 @@ class NewsDesk:
                                     published=published.isoformat(timespec="minutes"),
                                     body_allowed=outlet.get("body") == ALLOWED,
                                     stocks=self.tracked_stocks(f"{entry['title']} {entry['description']}", names))
-                    found.append((published, item))
+                    found.append((published, item, entry["description"]))
         found.sort(key=lambda pair: pair[0], reverse=True)
-        # Stocks the owner holds come first, then the market.
-        found.sort(key=lambda pair: not pair[1].stocks)
-        return [item for _, item in found[: self.max_articles]]
+        items = [item for _, item, _ in found]
+        stories = None
+        # An outlet that only allows titles and links is not sent to the AI, not even its titles.
+        if self.llm is not None and items and all(item.body_allowed for item in items):
+            stories = pick_stories([(item.title, text) for _, item, text in found], self.max_articles, names,
+                                   self.llm, self.model, self.ledger, self.carried)
+            if stories is None:
+                self.notes.append("AI 기사 고르기 실패: 내 종목과 주식시장에서 최신 기사 순서로 실음")
+        if stories is None:
+            stories = [self._by_rule(group, items) for group in group_titles([item.title for item in items])]
+            # Newest first, half the places for each part; a part with little news leaves its places to the other.
+            half = (self.max_articles + 1) // 2
+            mine = [story for story in stories if story.section == MINE]
+            market = [story for story in stories if story.section == MARKET]
+            mine = mine[: max(half, self.max_articles - len(market))]
+            stories = mine + market[: self.max_articles - len(mine)]
+        stories.sort(key=lambda story: story.section != MINE)
+        return [self._lead(story, items, names) for story in stories]
+
+    @staticmethod
+    def _by_rule(group: List[int], items: List[NewsItem]) -> Story:
+        """Lead with a readable article that is not a one-line flash, then the newest."""
+        lead = min(group, key=lambda index: (not items[index].body_allowed, "[속보]" in items[index].title, index))
+        return Story(lead, [index for index in group if index != lead],
+                     section=MINE if any(items[index].stocks for index in group) else MARKET)
+
+    @staticmethod
+    def _lead(story: Story, items: List[NewsItem], names: List[str]) -> NewsItem:
+        item, others = items[story.lead], [items[index] for index in story.others]
+        item.stocks = sorted({name for one in [item, *others] for name in one.stocks}, key=names.index)
+        item.also = [{"outlet": one.outlet, "title": one.title, "url": one.url} for one in others]
+        item.why, item.section = story.why, story.section
+        return item
 
     def summarize(self, item: NewsItem, names: List[str]) -> NewsItem:
         if not item.body_allowed or self.llm is None:

@@ -14,9 +14,11 @@ from typing import Any, Dict, Iterable, Optional
 
 import pandas as pd
 
-# 1 = "total return" wording (never scored). 2 = price return vs KOSPI price index.
-SCORING_VERSION = 2
-SCORING_EVENT = "stock price return > KOSPI price index return"
+# 1 = "total return" wording (never scored). 2 = price return vs KOSPI price index, the stock on the
+# combined KRX + NXT day (its open/close did not match the index's session). 3 (2026-12-12) = both on
+# the KRX regular session. Version 2 outcomes stay in the ledger as they were; they are not rescored.
+SCORING_VERSION = 3
+SCORING_EVENT = "stock price return > KOSPI price index return (KRX regular session)"
 HORIZONS = (5, 20)
 
 

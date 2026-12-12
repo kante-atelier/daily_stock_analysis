@@ -26,7 +26,8 @@ def _missing(page: str, note: Dict[str, Any]) -> str:
     wanted = [note["trade_date"], note["lock"]["hash"][:16], note["disclaimer"]]
     for stock in note["stocks"]:
         wanted += [stock["name"], stock["verdict"]]
-        wanted += [card["value"] for card in stock["cards"]]
+        if not note.get("digest"):  # the short edition lists only the numbers it shows
+            wanted += [card["value"] for card in stock["cards"]]
     for text in wanted:
         if html.escape(str(text), quote=False) not in page:
             return str(text)

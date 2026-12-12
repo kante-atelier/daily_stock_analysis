@@ -55,7 +55,10 @@ MAX_VIDEOS_PER_PROGRAM = 2
 REPEAT_DAYS = 14
 RECHECK_DAYS = 7
 TONES = ("단정", "조건부", "관심")
-CHECK_VERDICTS = ("근거 맞음", "일부 맞음", "근거 확인 안 됨", "반대 자료 있음")
+# Four labels the reader sees (2026-12-12, was 근거 맞음 / 일부 맞음 / 근거 확인 안 됨 / 반대 자료 있음).
+CHECK_VERDICTS = ("확인", "일부 확인", "확인 못 함", "반대 자료 있음")
+CLAIM_RESULTS = CHECK_VERDICTS + ("전망",)
+OLD_VERDICTS = {"근거 맞음": "확인", "일부 맞음": "일부 확인", "근거 확인 안 됨": "확인 못 함"}
 CHECK_LABEL = "🤖 AI 확인 의견"
 NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
@@ -106,27 +109,96 @@ OVERVIEW_SCHEMA: Dict[str, Any] = {
     "additionalProperties": False,
 }
 
-CHECK_SYSTEM = """당신은 멀린의 확인 담당입니다. 방송 출연자가 유망하다고 한 종목의 주장이 실제 자료로 뒷받침되는지 따져 봅니다.
+CHECK_SYSTEM = """당신은 멀린의 투자 의견 담당입니다. 방송 출연자가 유망하다고 한 종목을, 이해관계 없는 노련한 투자자로서 봅니다.
+읽는 사람이 알고 싶은 것은 하나입니다: "이 종목이 앞으로 오를까? 지금 사면 돈을 벌 수 있을까?"
+지난 자료는 그 예측을 위한 도구일 뿐입니다. 과거를 정리하지 말고 앞을 내다보십시오. 틀릴 수 있어도 판단을 피하지 않습니다.
+
+[AI 의견 opinion] 핵심입니다. 2~3문장, 150자 안팎으로 짧게 씁니다. 수첩에서 가장 크게 보입니다.
+- 첫 문장: 앞으로 1~3개월 이 종목(업종)이 오를 쪽인지 내릴 쪽인지 당신의 예측과 그 이유 하나.
+- 결론은 하나로 냅니다. "A일 수도 B일 수도 있어 종합적으로 판단해야 한다", "애매하다" 같은 결론은 쓰지 않습니다.
+- 양쪽 근거가 비슷해도 조금이라도 더 우세한 쪽을 고르고, 왜 그쪽이 우세한지 한 줄로 밝힙니다. 예: "반등 재료도 작지 않지만, 하락 쪽 근거가 조금 더 많아 내릴 쪽으로 봅니다."
+- 예측이 틀릴 때를 대비한 변명성 단서를 늘어놓지 않습니다.
+- 둘째 문장: 지금 들어가면 무엇이 가장 위험한지(예: 이미 많이 올라 기대가 가격에 들어감, 한 번의 이벤트에 기댐), 또는 무엇이 기회인지.
+- 필요하면 셋째 문장: 예측이 맞는지 가장 먼저 드러날 신호 하나.
+- 숫자는 꼭 필요한 것 한두 개만, 자료(F번호)에 있는 것만 씁니다. F번호는 쓰지 않습니다.
+- 업종과 사업에 대한 일반적인 지식으로 추론해도 됩니다. 자료로 확인되지 않은 것을 나열하지 않습니다.
+- 지금 사서 수익이 날지, 사려면 언제가 좋은지 분명히 말합니다. "참고용", "투자 권유 아님" 같은 면책 문구는 쓰지 않습니다.
+
+[주장별 확인 claims] 그다음 뒷받침 자료를 정리합니다. 수첩에는 확인된 것만 짧게 보입니다.
 
 - 주어진 자료(F번호)만 씁니다. 기억이나 다른 자료는 쓰지 않습니다.
-- verdict는 근거 맞음, 일부 맞음, 근거 확인 안 됨, 반대 자료 있음 중 하나입니다.
-  자료로 확인할 수 없으면 "근거 확인 안 됨"입니다. 추측으로 채우지 않습니다.
-- lines는 2~3개, 각 문장 끝에 근거 자료 번호를 [F1]처럼 붙입니다.
-  방송 숫자가 공시와 맞는지, 주가가 이미 많이 올랐는지, 반대 자료(악재 공시 등)가 있는지를 봅니다.
+- 출연자의 말을 확인할 수 있는 작은 주장 2~4개로 나눕니다. 한 주장이 맞았다고 다른 주장까지 맞다고 하지 않습니다.
+  예: "조선주가 시장보다 잘 버텼다"(지난 사실) / "수주가 늘고 있다"(지난 사실) / "실적이 좋아질 것"(앞으로의 전망)
+- kind는 사실(이미 일어난 일) 또는 전망(앞으로의 일)입니다.
+- 사실의 result는 확인, 일부 확인, 확인 못 함, 반대 자료 있음 중 하나입니다.
+  자료로 확인할 수 없으면 "확인 못 함"입니다. 추측으로 채우지 않습니다.
+  가격 자료로 주가 흐름은 확인할 수 있어도, 업종 전체나 수주·실적까지 확인한 것은 아닙니다.
+- 전망의 result는 "전망"입니다. 지금 맞고 틀림을 정하지 않습니다.
+- line은 그 판단의 이유를 40자 안팎의 짧은 한 문장으로 쓰고(숫자는 하나까지), 끝에 근거 자료 번호를 [F1]처럼 붙입니다. 확인 또는 일부 확인이면 자료로 확인된 부분만 씁니다(확인하지 못한 부분은 AI 의견에서 다룹니다). 확인 못 함이면 무엇이 없어서 확인하지 못했는지 씁니다.
 - 숫자는 자료에 있는 그대로만 씁니다. 계산하거나 반올림하지 않습니다.
-- watch는 이 주장이 틀어지는 조건이나 다음에 확인할 것 한 줄입니다.
-- 사라, 팔라는 말은 하지 않습니다."""
+- watch는 다음에 무엇을 보면 이 말이 맞았는지 알 수 있는지 한 줄입니다."""
 
 CHECK_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
-        "verdict": {"type": "string", "enum": list(CHECK_VERDICTS)},
-        "lines": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+        "claims": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "claim": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["사실", "전망"]},
+                    "result": {"type": "string", "enum": list(CLAIM_RESULTS)},
+                    "line": {"type": "string"},
+                },
+                "required": ["claim", "kind", "result", "line"],
+                "additionalProperties": False,
+            },
+        },
+        "opinion": {"type": "string"},
         "watch": {"type": "string"},
     },
-    "required": ["verdict", "lines", "watch"],
+    "required": ["opinion", "claims", "watch"],
     "additionalProperties": False,
 }
+
+
+def parse_check(data: Dict[str, Any], numbered: List[str], pick: Dict[str, Any]) -> Dict[str, Any]:
+    """Claim rows the AI wrote, kept only when every number is in the numbered facts (or the broadcast's words)."""
+    source = "\n".join(numbered)
+    said = "\n".join([source, pick.get("claim", ""), pick.get("basis", "")])
+    claims = []
+    for row in data.get("claims", []) or []:
+        if not isinstance(row, dict):
+            continue
+        claim, line = _str(row.get("claim")), _str(row.get("line"))
+        kind = "전망" if _str(row.get("kind")) == "전망" else "사실"
+        outcome = "전망" if kind == "전망" else _str(row.get("result"))
+        if not claim or outcome not in CLAIM_RESULTS or unsupported_numbers(claim, said):
+            continue
+        if unsupported_numbers(line, source):
+            line = ""  # a number that is not in the facts never reaches the page
+        claims.append({"claim": claim, "kind": kind, "result": outcome, "line": line})
+    watch = _str(data.get("watch"))
+    # The auditor's opinion may interpret, but a sentence with a number that is not in the facts is dropped.
+    opinion = " ".join(part for part in re.split(r"(?<=[.!?])\s+", _str(data.get("opinion")))
+                       if part and not unsupported_numbers(part, said))
+    return {"verdict": overall_verdict(claims), "opinion": opinion, "claims": claims,
+            "lines": [item["line"] for item in claims if item["line"]],
+            "watch": "" if unsupported_numbers(watch, source) else watch, "facts": numbered}
+
+
+def overall_verdict(claims: List[Dict[str, str]]) -> str:
+    """The card's label, decided by code from the fact claims (forecasts never count)."""
+    facts = [claim["result"] for claim in claims if claim.get("kind") == "사실"]
+    if "반대 자료 있음" in facts:
+        return "반대 자료 있음"
+    if facts and all(result == "확인" for result in facts):
+        return "확인"
+    if any(result in ("확인", "일부 확인") for result in facts):
+        return "일부 확인"
+    return "확인 못 함"
 
 
 # -- settings and small helpers ---------------------------------------------------------------
@@ -170,6 +242,90 @@ def seconds_of(stamp: str) -> Optional[int]:
     for part in parts:
         total = total * 60 + int(part)
     return total
+
+
+# Words whose opposite flips the meaning. 2026-12-11: captions said "내년 금리 인상 한 번" and the summary
+# said "인하는 1회". A summary line that uses one side while the captions around it use only the other
+# side is dropped, never rewritten.
+# Only pairs that measured clean on 4 caption files (2026-12-10~11): 상승/하락, 증가/감소 and the like turn
+# up on both sides of almost any minute of talk. A word only counts at the start of a word ("확인하다" is
+# not "인하"), except after "금리" ("금리인하").
+OPPOSITES = (("인상", "인하"), ("순매수", "순매도"), ("흑자", "적자"))
+WINDOW_BEFORE, WINDOW_AFTER = 60, 120  # seconds of captions around the stated time
+
+
+def caption_window(snippets: List[Tuple[float, str]], stamp: str) -> str:
+    """Captions around ``stamp``; all captions when the time is missing or unreadable."""
+    at = seconds_of(stamp)
+    if at is None:
+        return " ".join(text for _, text in snippets)
+    return " ".join(text for start, text in snippets if at - WINDOW_BEFORE <= start <= at + WINDOW_AFTER)
+
+
+def flipped_words(summary: str, captions: str) -> List[str]:
+    """``said↔heard`` pairs where the summary uses a word and the captions mostly use its opposite.
+
+    "Mostly" is at least twice as often: auto captions mishear a word now and then (12-11 had one
+    "인하" among the "인상"s), so a single stray opposite or a single stray match does not decide it.
+    """
+    found = []
+    for pair in OPPOSITES:
+        for word, other in (pair, pair[::-1]):
+            said = _count_word(summary, word)
+            if said and _count_word(captions, other) >= max(1, 2 * _count_word(captions, word)):
+                found.append(f"{word}↔{other}")
+    return found
+
+
+def _count_word(text: str, word: str) -> int:
+    return len(re.findall(rf"(?:(?<![가-힣])|(?<=금리)){word}", text or ""))
+
+
+DIRECTION_FIELDS = {
+    "claims": ("claim", "basis", "counter", "condition"),
+    "picks": ("claim", "basis", "condition"),
+    "warnings": ("claim",),
+    "mentions": ("summary", "basis"),
+    "numbers_to_check": ("text",),
+}
+
+
+def drop_flipped(analysis: Dict[str, Any], snippets: List[Tuple[float, str]]) -> Tuple[Dict[str, Any], List[str]]:
+    """Copy of ``analysis`` without what disagrees with the captions in direction.
+
+    A flipped main field (the claim itself) drops the row; a flipped side field (basis, counter, ...)
+    is emptied and the row stays, so a pick is still recorded for scoring.
+    """
+    if not snippets:
+        return analysis, []
+    cleaned, dropped = dict(analysis), []
+    for key, fields in DIRECTION_FIELDS.items():
+        kept = []
+        for row in analysis.get(key) or []:
+            window = caption_window(snippets, row.get("time", ""))
+            row, main_flipped = dict(row), False
+            for position, name in enumerate(fields):
+                flips = flipped_words(str(row.get(name, "")), window)
+                if not flips:
+                    continue
+                dropped.append(f"{row.get('time') or '시각 없음'} {name} {', '.join(flips)}")
+                if position == 0:
+                    main_flipped = True
+                    break
+                row[name] = ""
+            if not main_flipped:
+                kept.append(row)
+        cleaned[key] = kept
+    everything = " ".join(text for _, text in snippets)
+    outlook = []
+    for line in analysis.get("outlook") or []:
+        flips = flipped_words(line, everything)
+        if flips:
+            dropped.append(f"전망 {', '.join(flips)}")
+        else:
+            outlook.append(line)
+    cleaned["outlook"] = outlook
+    return cleaned, dropped
 
 
 def time_link(video_id: str, stamp: str) -> str:
@@ -490,6 +646,21 @@ class BroadcastDesk:
         self._save(f"videos/{video['video_id']}.json", record)
         return record
 
+    def check_directions(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop summary rows that say the opposite of the captions (code only, no AI call)."""
+        try:
+            snippets = (self.transcript or default_transcript)(record["video_id"]) or []
+        except Exception as exc:  # captions are only a check here
+            logger.info("Captions for the direction check failed: %s", type(exc).__name__)
+            snippets = []
+        if not snippets:
+            self.notes.append(f"자막을 받지 못해 방송 요약의 방향을 자막과 맞춰 보지 못함: {record['program']}")
+            return {**record, "direction_check": "자막 없음"}
+        analysis, dropped = drop_flipped(record["analysis"], snippets)
+        if dropped:
+            self.notes.append(f"방송 요약이 자막과 반대 방향이라 뺌: {record['program']} ({'; '.join(dropped)})")
+        return {**record, "analysis": analysis, "direction_check": "확인", "direction_dropped": dropped}
+
     # 3. code-only parts
     def holdings(self, records: List[Dict[str, Any]], securities: List[Security]) -> Dict[str, List[Dict[str, str]]]:
         found: Dict[str, List[Dict[str, str]]] = {security.key: [] for security in securities}
@@ -637,8 +808,11 @@ class BroadcastDesk:
             if pick["kind"] != "stock" or not pick["code"] or pick["code"] in seen:
                 continue
             seen.add(pick["code"])
-            if checked.get(pick["code"], {}).get("date", "") >= recent:
-                pick["check"] = {**checked[pick["code"]], "reused": True}
+            # A check made before the per-claim format (2026-12-12) is redone rather than shown in the old shape.
+            if checked.get(pick["code"], {}).get("date", "") >= recent and "claims" in checked[pick["code"]]:
+                old = checked[pick["code"]]
+                pick["check"] = {**old, "verdict": OLD_VERDICTS.get(old.get("verdict", ""), old.get("verdict", "")),
+                                 "reused": True}
                 continue
             candidates.append(pick)
         candidates.sort(key=lambda p: (-counts.get(p["code"], 1), not p["has_numbers"], TONES.index(p["tone"])))
@@ -646,7 +820,7 @@ class BroadcastDesk:
         for pick in candidates[: self.max_checks]:
             facts = self._facts(pick, trade_date, news, index_closes)
             if not facts:
-                pick["check"] = {"verdict": "근거 확인 안 됨", "lines": [], "watch": "", "facts": [],
+                pick["check"] = {"verdict": "확인 못 함", "claims": [], "lines": [], "watch": "", "facts": [],
                                  "date": trade_date.isoformat(), "note": "자료를 가져오지 못함"}
                 continue
             numbered = [f"F{i}. {fact}" for i, fact in enumerate(facts, 1)]
@@ -661,14 +835,8 @@ class BroadcastDesk:
                 continue
             if self.ledger is not None:
                 self.ledger.add("broadcast", pick["code"], result)
-            source = "\n".join(numbered)
-            lines = [line for line in result.data.get("lines", []) if not unsupported_numbers(line, source)]
-            watch = result.data.get("watch", "")
-            if unsupported_numbers(watch, source):
-                watch = ""
-            verdict = result.data.get("verdict", "")
-            pick["check"] = {"verdict": verdict if verdict in CHECK_VERDICTS else "근거 확인 안 됨",
-                             "lines": lines, "watch": watch, "facts": numbered, "date": trade_date.isoformat()}
+            pick["check"] = {**parse_check(result.data, numbered, pick), "date": trade_date.isoformat(),
+                             "transcript": pick.get("transcript", "")}
             checked[pick["code"]] = pick["check"]
         if self.dry_run:
             return
@@ -696,7 +864,7 @@ class BroadcastDesk:
             for video in videos:
                 record = self.analyse(program, video, budget, trade_date)
                 if record:
-                    records.append(record)
+                    records.append(self.check_directions(record))
         if not records:
             return {"status": "no_videos", "date": trade_date.isoformat(), "programs": [], "notes": self.notes}
 
@@ -710,6 +878,7 @@ class BroadcastDesk:
                 today_picks.append({**pick, "code": pick["code"] or code_by_name.get(norm_name(pick["name"]), ""),
                                     "program": record["program"], "affiliation": affiliation_of(pick["speaker"], speakers),
                                     "video_id": record["video_id"],
+                                    "transcript": "자막과 대조함" if record.get("direction_check") == "확인" else "",
                                     "link": time_link(record["video_id"], pick["time"])})
             for warning in record["analysis"]["warnings"]:
                 warnings.append({**warning, "program": record["program"],
@@ -768,9 +937,13 @@ def check_lines(check: Dict[str, Any]) -> List[str]:
     head = f"{CHECK_LABEL} ─ {check['verdict']}"
     if check.get("reused"):
         head += f" ({check['date']} 확인)"
-    lines = [head] + [f"· {line}" for line in check.get("lines", [])]
+    if check.get("claims"):
+        lines = [head] + [f"· {item['result']}: {item['claim']}" + (f" ({item['line']})" if item["line"] else "")
+                          for item in check["claims"]]
+    else:
+        lines = [head] + [f"· {line}" for line in check.get("lines", [])]
     if check.get("watch"):
-        lines.append(f"· 틀어질 때: {check['watch']}")
+        lines.append(f"· 다음에 볼 것: {check['watch']}")
     if check.get("note"):
         lines.append(f"· {check['note']}")
     return lines
@@ -821,7 +994,7 @@ def render_messages(digest: Dict[str, Any], esc: Callable[[str], str]) -> List[s
 # -- default wiring ---------------------------------------------------------------------------
 def build_desk(settings: Any, llm: Any = None, ledger: Any = None, dry_run: bool = False) -> BroadcastDesk:
     from .providers.kr_dart import API_BASE, DartProvider
-    from .providers.kr_price import _fdr_reader
+    from .providers.kr_price import regular_reader
 
     dart = DartProvider(settings.dart_api_key) if settings.dart_api_key else None
     names: Dict[str, str] = {}
@@ -859,6 +1032,6 @@ def build_desk(settings: Any, llm: Any = None, ledger: Any = None, dry_run: bool
         ledger=ledger, max_checks=settings.broadcast_max_checks, daily_minutes=settings.broadcast_daily_minutes,
         max_video_minutes=settings.broadcast_max_video_minutes, dry_run=dry_run,
         monthly_tokens=settings.broadcast_monthly_tokens,
-        price_reader=_fdr_reader, resolve_code=resolve,
+        price_reader=regular_reader, resolve_code=resolve,
         list_filings=filings,
     )

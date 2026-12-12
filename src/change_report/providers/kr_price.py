@@ -9,6 +9,12 @@ stands in for stock prices; the KOSPI index is computed by KRX alone, so it may.
 
 A frame whose last row is not the report's trade date is reported as NOT_PUBLISHED, never as a
 zero or as "no change".
+
+Stock prices are compared with the KOSPI index, which closes at 15:30 on KRX. Since 2026-12-12 the
+primary stock source is therefore the KRX regular session (``RegularSessionPriceProvider``): yfinance
+rows for the history, and for the last few sessions the 15:30 closing-auction bar of Naver's minute
+chart (measured 2026-12-12: it is KRX-only and kept for about six sessions; yfinance had no close for
+12-11 even at 04:00 the next day). Volume stays the combined KRX + NXT figure.
 """
 
 from __future__ import annotations
@@ -38,6 +44,93 @@ def _fdr_reader(symbol: str, start: str, end: str) -> pd.DataFrame:
     return fdr.DataReader(symbol, start, end)
 
 
+NAVER_MINUTE_URL = "https://api.stock.naver.com/chart/domestic/item/{code}/minute"
+REGULAR_CLOSE = "153000"  # KRX closing auction
+RECENT_SESSIONS = 6  # Naver keeps minute bars for about this many sessions
+CLOSE_TOLERANCE = 0.001  # yfinance vs the 15:30 bar: larger gaps are logged and the bar wins
+
+
+def _naver_minute_bars(symbol: str, day: str) -> list:
+    """KRX minute bars 09:00-15:30 for ``day`` (YYYY-MM-DD). Empty list when none are served."""
+    import requests
+
+    stamp = day.replace("-", "")
+    response = requests.get(
+        NAVER_MINUTE_URL.format(code=symbol),
+        params={"startDateTime": f"{stamp}0900", "endDateTime": f"{stamp}1530"},
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    return [row for row in rows if str(row.get("localDateTime", "")).startswith(stamp)]
+
+
+def regular_session_frame(
+    symbol: str,
+    start: str,
+    end: str,
+    history: Optional[OhlcvReader] = None,
+    combined: Optional[OhlcvReader] = None,
+    minute: Optional[Callable[[str, str], list]] = None,
+) -> pd.DataFrame:
+    """Daily KRX regular-session OHLC for a stock, with the combined (KRX + NXT) volume.
+
+    History comes from yfinance; each of the last ``RECENT_SESSIONS`` sessions of the combined table is
+    checked against the 15:30 closing-auction bar, which fills a close yfinance has not published yet.
+    A session with neither stays empty, so the caller reports it as not published.
+    """
+    history = history or _yf_reader
+    combined = combined or _fdr_reader
+    minute = minute or _naver_minute_bars
+    try:
+        frame = history(symbol, start, end)
+    except Exception as exc:  # the recent sessions below can still be filled
+        logger.warning("Regular-session history failed for %s: %s", symbol, type(exc).__name__)
+        frame = None
+    columns = ["Open", "High", "Low", "Close", "Volume"]
+    frame = pd.DataFrame(columns=columns, dtype=float) if frame is None or not len(frame) else frame.copy()
+    for column in columns:
+        if column not in frame.columns:
+            frame[column] = float("nan")
+    frame = frame[columns].astype(float)
+    frame.index = pd.DatetimeIndex([pd.Timestamp(day).normalize() for day in frame.index])
+    both = combined(symbol, start, end)
+    if both is None or not len(both):
+        return frame.sort_index()
+    both = both.copy()
+    both.index = pd.DatetimeIndex([pd.Timestamp(day).normalize() for day in both.index])
+    for day in both.index[-RECENT_SESSIONS:]:
+        stamp = day.date().isoformat()
+        try:
+            bars = minute(symbol, stamp)
+        except Exception as exc:
+            logger.warning("Minute bars failed for %s %s: %s", symbol, stamp, type(exc).__name__)
+            bars = []
+        closing = [bar for bar in bars if str(bar.get("localDateTime", ""))[8:] <= REGULAR_CLOSE]
+        if not closing:
+            continue
+        close = float(closing[-1]["currentPrice"])
+        if day in frame.index:
+            known = frame.at[day, "Close"]
+            if pd.notna(known) and abs(known / close - 1.0) > CLOSE_TOLERANCE:
+                logger.warning("Regular close differs for %s %s: yfinance %s, 15:30 bar %s", symbol, stamp, known, close)
+            frame.at[day, "Close"] = close
+            if pd.isna(frame.at[day, "Open"]):
+                frame.at[day, "Open"] = float(closing[0]["openPrice"])
+        else:
+            frame.loc[day] = [
+                float(closing[0]["openPrice"]),
+                max(float(bar["highPrice"]) for bar in closing),
+                min(float(bar["lowPrice"]) for bar in closing),
+                close,
+                float("nan"),
+            ]
+        if "Volume" in both.columns and pd.notna(both.at[day, "Volume"]):
+            frame.at[day, "Volume"] = float(both.at[day, "Volume"])
+    return frame.sort_index()
+
+
 def _yf_reader(symbol: str, start: str, end: str) -> pd.DataFrame:
     import yfinance as yf
 
@@ -53,6 +146,9 @@ class _PriceProvider(Provider):
     equivalence_group = "kr_price_krw_adjusted_regular_session"
     origin = ""
     index_origin = ""
+    stock_close_time = COMBINED_CLOSE_TIME
+    stock_close_label = "종가(KRX+NXT 통합)"
+    stock_note = "수정주가 기준"
 
     def __init__(self, reader: Optional[OhlcvReader] = None):
         self._reader = reader or self._default_reader()
@@ -106,8 +202,8 @@ class _PriceProvider(Provider):
         as_of = ctx.trade_date.isoformat()
         prev_day = frame.index[-2].date().isoformat()
         is_index = topic == Topic.INDEX
-        close_time = "15:30" if is_index else COMBINED_CLOSE_TIME
-        close_label = "정규장 종가" if is_index else "종가(KRX+NXT 통합)"
+        close_time = "15:30" if is_index else self.stock_close_time
+        close_label = "정규장 종가" if is_index else self.stock_close_label
         close = float(frame["Close"].iloc[-1])
         prev_close = float(frame["Close"].iloc[-2])
         common = dict(
@@ -118,7 +214,7 @@ class _PriceProvider(Provider):
             collected_at=ctx.collected_at,
             published_at=f"{as_of} {close_time} KST",
             published_precision="session_close",
-            note="수정주가 기준" if topic == Topic.PRICE else "",
+            note=self.stock_note if topic == Topic.PRICE else "",
         )
         cards: List[EvidenceCard] = [
             EvidenceCard(metric="close", label=f"{name} {close_label}", value=close, unit=unit, as_of=as_of, **common),
@@ -200,6 +296,10 @@ class FdrPriceProvider(_PriceProvider):
         redistribute=UNCLEAR, ai_input=ALLOWED, basis="공개 시세의 개인 조회용. 제3자 배포는 하지 않음"
     )
 
+    def supports(self, topic: Topic) -> bool:
+        # Its stock rows are the combined KRX + NXT day; stocks come from RegularSessionPriceProvider.
+        return topic == Topic.INDEX
+
     def _default_reader(self) -> OhlcvReader:
         return _fdr_reader
 
@@ -216,3 +316,28 @@ class YfinancePriceProvider(_PriceProvider):
 
     def _default_reader(self) -> OhlcvReader:
         return _yf_reader
+
+
+class RegularSessionPriceProvider(_PriceProvider):
+    """Stocks on the KRX regular session, the same session as the KOSPI index."""
+
+    name = "KRX 정규장 시세"
+    equivalence_group = "kr_price_regular_session"
+    origin = "KRX 정규장 종가(yfinance 일별 + 네이버 15:30 분봉), 거래량은 KRX+NXT 합산"
+    rights = UsageRights(redistribute=UNCLEAR, ai_input=ALLOWED, basis="공개 시세의 개인 조회용. 제3자 배포는 하지 않음")
+    stock_close_time = "15:30"
+    stock_close_label = "정규장 종가(KRX)"
+    stock_note = "수정 전 주가"
+
+    def supports(self, topic: Topic) -> bool:
+        return topic == Topic.PRICE
+
+    def _default_reader(self) -> OhlcvReader:
+        return regular_session_frame
+
+
+def regular_reader(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """Daily rows on the KRX regular session: the KOSPI index from FDR, stocks from ``regular_session_frame``."""
+    if symbol == KOSPI[0]:
+        return _fdr_reader(symbol, start, end)
+    return regular_session_frame(symbol, start, end)

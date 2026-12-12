@@ -28,7 +28,7 @@ from src.change_report.providers.base import FORBIDDEN, Provider, RunContext, Us
 from src.change_report.providers.kr_dart import DartProvider, classify, split_correction
 from src.change_report.providers.kr_ecos import EcosProvider
 from src.change_report.providers.kr_kind import KindProvider
-from src.change_report.providers.kr_price import FdrPriceProvider
+from src.change_report.providers.kr_price import FdrPriceProvider, RegularSessionPriceProvider
 from src.change_report.settings import Settings, parse_watchlist
 from src.change_report.source_check import check_statement
 from src.change_report.store import Store
@@ -229,14 +229,14 @@ def test_source_check_rejects_other_company_and_future_cards():
 # -- providers -----------------------------------------------------------------
 def test_price_provider_builds_cards_and_derived_inputs():
     spec = fake_spec()
-    spec.providers = [FdrPriceProvider(reader=lambda symbol, start, end: price_frame())]
+    spec.providers = [RegularSessionPriceProvider(reader=lambda symbol, start, end: price_frame())]
     deck = collect(spec, make_ctx())
     cards = {card.metric: card for card in deck.for_owner("KR:005930")}
     assert cards["close"].value == 110.0 and cards["close"].as_of == "2026-12-08"
     assert cards["change_pct"].value == pytest.approx(10.0)
     assert cards["change_pct"].inputs == [cards["close"].card_id, cards["prev_close"].card_id]
     assert cards["volume_ratio"].value == pytest.approx(3.0)
-    assert cards["close"].origin == "네이버 금융 일별 시세(KRX+NXT 통합)"
+    assert cards["close"].origin.startswith("KRX 정규장 종가")
 
 
 def test_price_provider_stale_or_empty_is_never_ok():
@@ -463,6 +463,20 @@ def test_market_alert_forces_hold():
     llm = ScriptedLLM({"analyst": analyst_answer(), "reviewer": reviewer_answer()})
     analysis, _ = analyze(fake_spec(alert=alert_answer), llm)
     assert analysis.verdict == "보류"
+
+
+def test_hold_and_conditions_for_another_outlook_are_not_shown_together():
+    # 2026-12-11 S-Oil: 보류 while the condition said "'비슷함' 판단을 버립니다".
+    held = analyst_answer("보류")
+    held["invalidation"] = [stmt("등락률({E4})이 크게 벌어지면 '비슷함' 판단을 버립니다.", E4="none")]
+    analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": held}))
+    assert analysis.verdict == "보류" and analysis.invalidation == []
+    assert any("보류 판정" in note for note in analysis.adjustments)
+    rising = analyst_answer("상승")
+    rising["invalidation"] = [stmt("등락률({E4})이 식으면 '비슷함' 판단을 버립니다.", E4="none"),
+                              stmt("등락률({E4})이 다시 내리면 버린다.", E4="none")]
+    analysis, _ = analyze(fake_spec(), ScriptedLLM({"analyst": rising}))
+    assert analysis.verdict == "상승" and [item.raw for item in analysis.invalidation] == ["등락률({E4})이 다시 내리면 버린다."]
 
 
 def test_llm_failure_and_missing_key_hold_verdict():
@@ -938,6 +952,7 @@ def test_quiet_day_carries_the_verdict_without_calling_ai(tmp_path):
     assert verdicts[0]["issue"]["carried_over"] is False and verdicts[0]["scoring"]["new_sample"] is True
     assert verdicts[0]["scoring"]["scored"] is True  # neutral is scored
     assert verdicts[0]["scoring"]["start_session"] == "2026-12-09"
+    assert verdicts[0]["prompt_version"] == "2026-12-12-judge"  # a new prompt is scored apart from older verdicts
     assert verdicts[0]["sent_verdict"]["probability_20d"] == 0.5 and verdicts[0]["claude_draft"]["outlook_20d"] == "비슷함"
     carried = verdicts[1]
     assert carried["issue"]["issue_id"] == verdicts[0]["issue"]["issue_id"] and carried["issue"]["carried_over"] is True
@@ -1015,23 +1030,52 @@ def test_provider_fallback_is_recorded_and_shown(tmp_path):
     assert next(Store(tmp_path).iter_records())["data_status"]["price"]["fallback_from"] == "fake"
 
 
-def test_kr_stock_prices_are_labelled_combined_and_yfinance_backs_up_the_index_only():
-    # Measured 2026-12-09: Naver/FDR stock rows are KRX+NXT combined, yfinance .KS rows are not.
+def test_kr_stocks_use_the_regular_session_like_the_index():
+    # Measured 2026-12-11: combined (KRX+NXT) closes made Samsung look 1.5%p better than KOSPI when on the
+    # regular session it was 0.53%p worse. Stocks and the index must share the 15:30 KRX close.
     from src.change_report.markets import build_market
-    from src.change_report.providers.kr_price import YfinancePriceProvider
+    from src.change_report.providers.kr_price import RegularSessionPriceProvider, YfinancePriceProvider
 
     spec = build_market("KR", Settings())
-    assert [p.name for p in spec.providers_for(Topic.PRICE)] == ["FinanceDataReader"]
+    assert [p.name for p in spec.providers_for(Topic.PRICE)] == ["KRX 정규장 시세"]
     assert [p.name for p in spec.providers_for(Topic.INDEX)] == ["FinanceDataReader", "yfinance"]
     assert not YfinancePriceProvider(reader=lambda *a: price_frame()).supports(Topic.PRICE)
-    assert "NXT" in spec.session_label
+    assert "정규장" in spec.session_label and "NXT" not in spec.session_label
     ctx = make_ctx()
-    cards = {c.metric: c for c in FdrPriceProvider(reader=lambda *a: price_frame()).fetch(Topic.PRICE, SAMSUNG, ctx).cards}
-    assert "KRX+NXT" in cards["close"].label and cards["close"].published_at.endswith("20:00 KST")
+    cards = {c.metric: c for c in RegularSessionPriceProvider(reader=lambda *a: price_frame()).fetch(Topic.PRICE, SAMSUNG, ctx).cards}
+    assert "정규장" in cards["close"].label and cards["close"].published_at.endswith("15:30 KST")
     assert "KRX+NXT" in cards["volume"].label
     index = {c.metric: c for c in FdrPriceProvider(reader=lambda *a: price_frame()).fetch(Topic.INDEX, None, ctx).cards}
     assert index["close"].label == "코스피 정규장 종가" and index["close"].published_at.endswith("15:30 KST")
     assert spec.combined_close_time == "20:00"
+
+
+def test_regular_session_frame_takes_the_1530_bar_and_the_combined_volume():
+    from src.change_report.providers.kr_price import regular_session_frame
+
+    days = pd.to_datetime(["2026-12-09", "2026-12-10", "2026-12-11"])
+    history = pd.DataFrame({"Open": [182800.0, 190000.0, 178300.0], "High": [184200.0, 191700.0, 179900.0],
+                            "Low": [181200.0, 184100.0, 175900.0], "Close": [182400.0, 186900.0, float("nan")],
+                            "Volume": [1.0, 2.0, 3.0]}, index=days)
+    combined = pd.DataFrame({"Open": [182800.0, 190000.0, 182000.0], "High": [1.0] * 3, "Low": [1.0] * 3,
+                             "Close": [182400.0, 186700.0, 179500.0], "Volume": [11748076.0, 25155133.0, 23603364.0]},
+                            index=days)
+    bars = {"2026-12-11": [{"localDateTime": "20261211090000", "openPrice": 178300.0, "highPrice": 179000.0,
+                            "lowPrice": 178100.0, "currentPrice": 178200.0},
+                           {"localDateTime": "20261211153000", "openPrice": 175900.0, "highPrice": 175900.0,
+                            "lowPrice": 175900.0, "currentPrice": 175900.0}]}
+    frame = regular_session_frame("005930", "2026-12-01", "2026-12-11", history=lambda *a: history,
+                                  combined=lambda *a: combined, minute=lambda code, day: bars.get(day, []))
+    # yfinance had no close yet: the 15:30 closing-auction bar fills it; the combined 179,500 is never used.
+    assert list(frame["Close"]) == [182400.0, 186900.0, 175900.0]
+    assert frame["Volume"].iloc[-1] == 23603364.0
+    # A session yfinance has not listed at all is built from the bars; none at all leaves it out.
+    frame = regular_session_frame("005930", "2026-12-01", "2026-12-11", history=lambda *a: history.iloc[:2],
+                                  combined=lambda *a: combined, minute=lambda code, day: bars.get(day, []))
+    assert frame.loc["2026-12-11", "Open"] == 178300.0 and frame.loc["2026-12-11", "Close"] == 175900.0
+    frame = regular_session_frame("005930", "2026-12-01", "2026-12-11", history=lambda *a: history.iloc[:2],
+                                  combined=lambda *a: combined, minute=lambda code, day: [])
+    assert pd.Timestamp("2026-12-11") not in frame.index
 
 
 def test_run_before_the_nxt_close_is_flagged(tmp_path):
@@ -1291,7 +1335,7 @@ def ohlc(closes, end="2026-12-08", opens=None):
 
 
 def test_scoring_uses_one_window_function_for_stock_and_index():
-    assert (SCORING_VERSION, SCORING_EVENT) == (2, "stock price return > KOSPI price index return")
+    assert (SCORING_VERSION, SCORING_EVENT) == (3, "stock price return > KOSPI price index return (KRX regular session)")
     start = date(2026, 12, 9)
     days = pd.bdate_range(start="2026-12-09", periods=20)
     stock = pd.DataFrame({"Open": [100.0] * 20, "Close": [100.0] * 4 + [110.0] + [100.0] * 14 + [120.0]}, index=days)
@@ -1380,7 +1424,7 @@ def test_shadow_results_stay_out_of_prompts_and_telegram(tmp_path):
     assert record["policies"]["merlin_plus_donchian_breakout_20d"]["policy_diverged"] is True
     assert record["policies"]["actual_merlin"]["verdict"] == record["sent_verdict"]["verdict"] == "중립"
     assert record["weights"]["donchian_breakout_20d"] == 0 and record["weights"]["rsi_reversal_5d"] == 0
-    assert record["scoring"]["scoring_version"] == 2 and "price" in record["scoring"]["event"]
+    assert record["scoring"]["scoring_version"] == 3 and "regular session" in record["scoring"]["event"]
     assert outcome.analyses[0].verdict == "중립" and outcome.analyses[0].triggers == [
         "새 공시·경보", "큰 가격 움직임", "유효한 판정 없음",  # the breakout itself is not a trigger
     ]
@@ -1744,7 +1788,7 @@ def news_registry(body="허용"):
 
 
 def summary_llm(sentences):
-    return ScriptedLLM({"news": {"summary": sentences, "stocks": ["삼성전자", "남의회사"]}})
+    return ScriptedLLM({"news": {"summary": sentences, "stocks": ["삼성전자", "남의회사"]}, "news_picks": lambda user: {"picks": [{"article": n, "same": [], "why": ""} for n in (1, 2)]}})
 
 
 def test_feed_parsing_and_article_text():
@@ -1822,7 +1866,104 @@ def test_news_desk_reads_only_allowed_outlets_and_checks_numbers():
     assert "https://blocked.test/rss" not in web.calls
     assert any("기사에 없는 숫자(15)" in note for note in result["notes"])
     assert any("robots.txt가 막아" in note for note in result["notes"])
-    assert all(call["role"] == "news" for call in llm.calls) and len(llm.calls) == 1
+    assert [call["role"] for call in llm.calls] == ["news_picks", "news"]
+
+
+def rss_of(outlet, rows):
+    """rows: (title, minute) -> a feed on 2026-12-08, 17:MM."""
+    return '<rss version="2.0"><channel>' + "".join(
+        f"<item><title>{title}</title><link>https://{outlet}.test/{minute}</link>"
+        f"<pubDate>Tue, 08 Dec 2026 17:{minute:02d}:00 +0900</pubDate></item>" for title, minute in rows) + "</channel></rss>"
+
+
+def two_outlets(llm):
+    """Real 2026-12-11 titles: the same news came twice from one outlet and from another."""
+    web = FakeWeb({
+        "https://a.test/robots.txt": "", "https://b.test/robots.txt": "",
+        "https://a.test/rss": rss_of("a", [("이재용 장남 ‘전쟁통 중동’ 파견간다…UAE 아크부대 통역관으로 주가", 18),
+                                           ("이재용 장남 이지호, 중동 아크부대 간다 주가", 2),
+                                           ("한투금융, 카디프생명 산다 … 숙원이던 보험업 진출 상장", 36)]),
+        "https://b.test/rss": rss_of("b", [("한국투자금융지주, 카디프생명 인수 계약 상장", 45),
+                                           ("[속보] 코스피 급락에 매도 사이드카 발동", 50),
+                                           ("코스피 &apos;매도 사이드카&apos; 울렸는데…8% 치솟은 &apos;이 회사&apos; [종목+]", 5)]),
+    })
+    registry = {name: {"kind": "news", "status": "허용", "body": "허용", "rss": [f"https://{name}.test/rss"]} for name in "ab"}
+    return note_news.NewsDesk(registry, llm, "m", UsageLedger(), http_get=web)
+
+
+SINCE, UNTIL = datetime(2026, 12, 7, 15, 30, tzinfo=KST), datetime(2026, 12, 8, 19, 40, tzinfo=KST)
+
+
+def pick(article, same=(), why="", section="주식시장"):
+    return {"section": section, "article": article, "same": list(same), "why": why}
+
+
+def test_the_ai_picks_few_important_stories_in_its_own_order():
+    # Newest first: 1 속보, 2 b카디프, 3 a카디프, 4 이재용(18), 5 이 회사, 6 이재용(02).
+    llm = ScriptedLLM({"news_picks": {"picks": [pick(2, [3, 99], "까닭"), pick(4, section="내 종목"), pick(6), pick(3), pick(0), pick(50)]}})
+    desk = two_outlets(llm)
+    items = desk.headlines(SINCE, UNTIL, ["삼성전자"])
+    assert [item.url for item in items] == ["https://a.test/18", "https://b.test/45"]  # 내 종목 first; repeats and bad numbers ignored
+    assert [other["url"] for other in items[0].also] == ["https://a.test/2"]  # joined by title though the AI missed it
+    assert [other["url"] for other in items[1].to_dict()["also"]] == ["https://a.test/36"] and items[1].why == "까닭"
+    assert "관심 종목: 삼성전자" in llm.calls[0]["user"] and "최대 6건" in llm.calls[0]["user"]
+    assert [item.to_dict()["section"] for item in items] == ["내 종목", "주식시장"]
+    desk.max_articles, desk.carried = 1, ["어제 실은 제목"]
+    assert len(desk.headlines(SINCE, UNTIL, ["삼성전자"])) == 1 and "- 어제 실은 제목" in llm.calls[1]["user"]
+
+
+def test_news_selection_falls_back_to_the_rules():
+    for answer in (LLMError("down", "timeout"), {"picks": []}, {"picks": [pick(99)]}):
+        desk = two_outlets(ScriptedLLM({"news_picks": answer}))
+        urls = [item.url for item in desk.headlines(SINCE, UNTIL, ["삼성전자"])]
+        assert urls == ["https://b.test/50", "https://b.test/45", "https://a.test/36", "https://a.test/18", "https://b.test/5"]
+        assert any("AI 기사 고르기 실패" in note for note in desk.notes)
+    desk = two_outlets(None)
+    desk.max_articles = 3  # 이재용 stories carry the held stock: they keep their place next to the newest market news
+    assert [(item.url, item.section) for item in desk.headlines(SINCE, UNTIL, ["이재용"])] == [
+        ("https://a.test/18", "내 종목"), ("https://b.test/50", "주식시장"), ("https://b.test/45", "주식시장")]
+
+
+def test_different_numbers_or_a_shared_topic_are_not_the_same_story():
+    from src.change_report.stocknote.news_picks import same_title
+
+    assert same_title("석유가격 반년만에 60원 인하…휘발유 1724원, 경유 1713원", "5개월만에 석유최고가격 인하… 휘발유 1724원·경유 1713원")
+    assert not same_title("코스피 '매도 사이드카' 울렸는데…8% 치솟은 '이 회사' [종목+]", "[속보] 코스피 급락에 매도 사이드카 발동")
+    assert not same_title("삼성전자 3분기 실적 발표", "SK하이닉스 4분기 실적 발표")
+
+
+def test_a_short_latin_name_must_stand_alone():
+    for text in ("GS, 3분기 실적 발표", "지주사 GS가 배당을 늘렸다", "허태수 GS 회장", "(GS)"):
+        assert note_news.mentions("GS", text), text
+    for text in ("GS샵, 소비자중심경영 인증", "GS건설 수주", "LGS", "GS25 행사", "GS&P"):
+        assert not note_news.mentions("GS", text), text
+    assert note_news.mentions("K9", "K9자주포 수출") and note_news.mentions("HBM", "HBM4 양산")
+
+
+def test_news_starts_where_the_last_note_stopped(tmp_path, monkeypatch):
+    seen = []
+
+    class FakeDesk:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def collect(self, since, until, names):
+            seen.append(since)
+            return {"status": "ok", "notes": [], "items": []}
+
+    monkeypatch.setattr(runner, "NewsDesk", FakeDesk)
+    monkeypatch.setattr(note_publish, "html_to_pdf", lambda *args, **kwargs: None)
+    settings = Settings(data_dir=tmp_path, telegram_bot_token="t", telegram_chat_id="42", joker_backend="off",
+                        hermes_enabled=False, news_enabled=True)
+    first = datetime(2026, 12, 8, 20, 5, tzinfo=KST)
+    run_once(tmp_path, RecordingPost(), now=first, settings=settings)
+    saved = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    saved["stocknote"] = {"KR-2026-12-07-DAILY-V1": {"created": "2026-12-07T20:05:06+09:00"}}
+    saved["sent"] = {}
+    assert note_publish.news_titles(tmp_path, "KR-2026-12-08-DAILY-V1") == [] == note_publish.news_titles(tmp_path, "none")
+    (tmp_path / "state.json").write_text(json.dumps(saved), encoding="utf-8")
+    run_once(tmp_path, RecordingPost(), now=first, settings=settings, force=True)
+    assert [(since.day, since.hour) for since in seen] == [(7, 15), (7, 20)]
 
 
 def test_news_titles_only_when_body_is_not_allowed():
@@ -2318,3 +2459,67 @@ def test_ledger_logs_broadcast_picks_once_and_scores_only_real_forecasts(tmp_pat
     assert done["outcomes"] == len(outcomes) + 2  # plus the two verdicts of Dec 8
     assert all(o["price_files"]["stock"] for o in outcomes) and forecast_ledger.verify_prices(store) == []
     assert store.verify_chain() == (True, [])
+
+
+# -- short edition of the note ----------------------------------------------------------------
+def _digest_note():
+    card = lambda cid, label, value: {"id": cid, "label": label, "value": value}
+    claims = [{"speaker": "이경민", "claim": "4,900선을 지키면 반등", "basis": "수출 물량", "condition": "", "time": "7:50", "link": "https://yt.test/a"}]
+    other = [{"speaker": "이권희", "claim": "하단은 4,600선", "basis": "옵션", "condition": "", "time": "22:19", "link": "https://yt.test/b"}]
+    return {
+        "trade_date": "2026-12-11", "market": {"cards": [card("E1", "코스피 정규장 종가", "5,064.32")]},
+        "news": {"items": [{"title": "반도체 수출 244% 급증", "summary": ["12월 초 243.8% 늘었다."], "outlet": "연합뉴스", "url": "https://n.test/1"}]},
+        "stocks": [{"name": "삼성전자", "code": "005930", "tracking": {"cards": []},
+                    "cards": [card("E2", "삼성전자 종가(KRX+NXT 통합)", "179,500원"), card("E3", "수출액", "569.6억 달러"), card("E4", "정정 내용", "긴 글")],
+                    "changes": [{"text": "코스피는 5,064.32[E1]입니다."}, {"text": "종가는 179,500원[E2]입니다."}, {"text": "수출액은 569.6억 달러[E3]입니다."},
+                                {"text": "정정 공시 원문 44,600 65,200 (단위 : 백만 원) " + "가" * 200 + "[E4]"}],
+                    "hypotheses": [{"text": "가설입니다. 업황 덕일 수 있습니다."}], "risks": [{"text": "재고가 늘었습니다."}], "counterpoints": [], "invalidation": [{"text": "흐름이 바뀌면 버립니다."}]}],
+        "broadcast": {"holdings": {}, "picks": {"today": []}, "programs": [
+            {"program": "하나", "outlook": ["하나 전망"], "claims": claims, "charts": []}, {"program": "둘", "outlook": ["둘 전망"], "claims": other, "charts": []}]},
+    }
+
+
+class _DigestLLM:
+    def __init__(self, stock, video):
+        self.answers = {"digest_stock": stock, "digest_video": video}
+
+    def complete_json(self, *, role, model, system, user, schema):
+        answer = self.answers[role]
+        if answer is None:
+            raise LLMError("down")
+        return LLMResult(data=answer, model=model)
+
+
+def test_digest_keeps_locked_sentences_and_drops_references_with_unknown_numbers():
+    from src.change_report.stocknote import digest
+
+    note = _digest_note()
+    before = json.dumps(note, ensure_ascii=False)
+    ref = lambda sentence, material, line: {"sentence": sentence, "material": material, "stance": "배경", "line": line}
+    stock = {"keep": ["S1", "S2", "S3"], "short": [{"sentence": "S2", "text": "거래금액을 44,600백만 원에서 65,200백만 원으로 올렸습니다[E4]."}],
+             "evidence": [ref("S1", "M1", "12월 초에도 243.8% 늘었습니다."), ref("S1", "M2", "999% 늘었습니다."), ref("S3", "M9", "없는 자료")]}
+    views = [{"point": "V1", "answer": "4,900선"}, {"point": "V2", "answer": "4,600선"}]
+    video = {"programs": [{"program": "하나", "headline": "8,000선 간다", "points": ["V2", "V1"]}],
+             "topics": [{"question": "어디까지 내릴까", "views": views}, {"question": "한 방송만 답함", "views": views[:1]}]}
+    out = digest.build(note, _DigestLLM(stock, video), "m")
+    parts = out["stocks"]["005930"]
+    # Sentences that only repeat page 1 or the price header are left out; the filing excerpt becomes one line.
+    assert [row["text"] for row in parts["changes"]] == ["수출액은 569.6억 달러[E3]입니다.", "거래금액을 446억 원에서 652억 원으로 올렸습니다[E4]."]
+    assert [row["line"] for row in parts["changes"][0]["evidence"]] == ["12월 초에도 243.8% 늘었습니다."]
+    assert parts["hypotheses"][0] == {"text": "업황 덕일 수 있습니다.", "evidence": []}
+    assert parts["risks"] and parts["invalidation"]  # never silently missing
+    assert out["youtube"]["programs"][0]["headline"] == "하나 전망"  # 8,000 is not in the source
+    assert [p["speaker"] for p in out["youtube"]["programs"][0]["points"]] == ["이경민"]
+    assert [t["question"] for t in out["youtube"]["topics"]] == ["어디까지 내릴까"]
+    assert json.dumps(note, ensure_ascii=False) == before
+    down = digest.build(note, _DigestLLM(None, None), "m")
+    assert down["stocks"]["005930"]["risks"] and down["youtube"]["programs"][1]["headline"] == "둘 전망" and not down["youtube"]["topics"]
+
+
+def test_picks_are_ordered_by_how_well_they_check_out():
+    from src.change_report.stocknote.digest import rank_picks
+
+    pick = lambda name, verdict, numbers=False, program="하나", condition="조건": {
+        "name": name, "code": "", "program": program, "has_numbers": numbers, "condition": condition, "check": {"verdict": verdict}}
+    picks = [pick("가", "반대 자료 있음", True), pick("나", "일부 맞음"), pick("다", "일부 맞음", True), pick("라", "근거 맞음"), pick("마", "일부 맞음", program="둘"), pick("마", "일부 맞음")]
+    assert [picks[row["pick"]]["name"] for row in rank_picks(picks)] == ["라", "다", "마", "마", "나", "가"]

@@ -53,6 +53,19 @@
       "retention_days": null,
       "verified_at": ""
     },
+    "KRX 정규장 시세": {
+      "status": "허용",
+      "use": "개인용 시세 값만(원문 재배포 없음). yfinance 일별 시세와 네이버 증권 분봉(15:30 종가)을 씀. 네이버 약관은 개별 미확인",
+      "terms_url": "https://finance.naver.com/",
+      "fetch_allowed": "예",
+      "llm_processing_allowed": "예",
+      "external_transfer_allowed": "예",
+      "storage_allowed": "예",
+      "derivative_storage_allowed": "예",
+      "private_distribution_allowed": "예",
+      "retention_days": null,
+      "verified_at": ""
+    },
     "yfinance": {
       "status": "허용",
       "use": "개인용 시세 값만(원문 재배포 없음). 야후 약관상 개인 비상업 이용 전제",
@@ -168,9 +181,10 @@
       "status": "허용",
       "body": "허용",
       "rss": [
-        "https://www.mk.co.kr/rss/40300001/"
+        "https://www.mk.co.kr/rss/50200011/",
+        "https://www.mk.co.kr/rss/30100041/"
       ],
-      "use": "전체뉴스 RSS(주소는 RSS 모음 사이트 기준, 실제 응답 미확인). 약관 미확인. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지. 본문은 요약 뒤 저장하지 않음(retention_days 0), 요약만 비공개 노트에 남김. 약관상 허용 여부와 별개로 사용자 결정에 따른 기록",
+      "use": "증권·경제 RSS(2026-12-11 응답 확인, 전체뉴스 피드에서 바꿈). robots.txt는 그 밖의 크롤러로 허용, 사이트 하단에 \"무단 전재, 재배포 및 AI학습 이용 금지\" 표시(2026-12-11 확인), 이용약관 전문은 미확인. 2026-12-10 사용자 결정: 약관이 자동 수집을 막더라도 개인 비공개·비영리 이용으로 본문을 받아 요약(위험은 사용자에게 설명함). robots.txt는 실행 때마다 지킴. 노트는 비공개 유지. 본문은 요약 뒤 저장하지 않음(retention_days 0), 요약만 비공개 노트에 남김. 약관상 허용 여부와 별개로 사용자 결정에 따른 기록",
       "terms_url": "",
       "fetch_allowed": "예",
       "llm_processing_allowed": "예",

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Dict, FrozenSet, List, Optional, Set
@@ -36,6 +37,16 @@ _GAP_STATUS = (DataStatus.FETCH_FAILED, DataStatus.NO_PERMISSION, DataStatus.NOT
 _CRITICAL_TOPICS = (Topic.PRICE, Topic.DISCLOSURE, Topic.MARKET_ALERT)
 MAX_DEBATE_POINTS = 3
 MAX_REBUTTALS = 1
+
+
+# The 20-session buckets each verdict stands for, as condition sentences quote them ('비슷함' 판단).
+BUCKET_WORDS = {UP: ("높음", "매우 높음"), DOWN: ("낮음", "매우 낮음"), NEUTRAL: ("비슷함",)}
+_QUOTED_BUCKET = re.compile(r"[\'\"‘“「『]\s*(매우 높음|매우 낮음|높음|낮음|비슷함)\s*[\'\"’”」』]")
+
+
+def _names_other_bucket(text: str, verdict: str) -> bool:
+    """True when a condition quotes a bucket that is not the one behind ``verdict``."""
+    return any(word not in BUCKET_WORDS[verdict] for word in _QUOTED_BUCKET.findall(text or ""))
 
 
 def state_from_outlook(bucket: str) -> str:
@@ -456,6 +467,16 @@ class StockAnalyzer:
             notes.append("거래정지·시장경보 여부를 확인하지 못함: 확신도 낮음으로 제한")
             confidence = "낮음"
 
+        if verdict == HOLD and any(item.ok for item in invalidation):
+            # 2026-12-11 S-Oil: verdict 보류 while the AI wrote "'비슷함' 판단을 버립니다". A hold has no view to
+            # give up, so its conditions are left out (not counted as source-check failures).
+            notes.append("보류 판정이라 '판단을 버릴 조건'은 싣지 않음")
+            invalidation = []
+        elif verdict in BUCKET_WORDS:
+            mismatched = [item for item in invalidation if item.ok and _names_other_bucket(item.text, verdict)]
+            if mismatched:
+                notes.append(f"판정({verdict})과 다른 전망을 가리키는 조건 {len(mismatched)}개는 싣지 않음")
+                invalidation = [item for item in invalidation if item not in mismatched]
         if verdict == HOLD:
             outlook_5d = outlook_20d = ""
         elif verdict == NEUTRAL:

@@ -20,6 +20,7 @@ from ..report import DISCLAIMER, WEEKDAYS_KO, fact_lines, joker_line, market_sum
 from ..providers.kr_dart import RELATED_NOTE
 from ..source_check import CheckedStatement
 from ..tracking import Profiles, load_profiles
+from .. import review_conditions
 from . import charts
 from .glossary import Term, find_terms, load_glossary
 from .lock import lock_hash
@@ -101,7 +102,8 @@ def _tracking(cards: List[EvidenceCard], registry, profiles: Profiles, code: str
 
 
 def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, registry, problems, excluded,
-           frames: Dict[str, Any], profiles: Optional[Profiles] = None) -> Dict[str, Any]:
+           frames: Dict[str, Any], profiles: Optional[Profiles] = None,
+           trade_date: Optional[date] = None) -> Dict[str, Any]:
     security = analysis.security
     where = security.name
     cards = []
@@ -133,6 +135,11 @@ def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, regist
             "stronger_side": analysis.debate.get("stronger_side", ""),
         }
     chart = charts.relative_chart(frames.get(security.key), frames.get(market_key(spec.code)), security.name)
+    issued = str(analysis.issue.get("issued_on") or "")
+    review = review_conditions.check(frames.get(security.key), frames.get(market_key(spec.code)),
+                                     date.fromisoformat(issued) if issued else trade_date,
+                                     trade_date) if analysis.verdict != HOLD and trade_date else {"status": "hold"}
+    review["lines"] = review_conditions.lines(review)
     return {
         # Locked fields (see lock.LOCKED_FIELDS)
         "security": security.key,
@@ -159,6 +166,7 @@ def _stock(spec: MarketSpec, deck: EvidenceDeck, analysis: StockAnalysis, regist
         "risks": _statements(analysis.risks, problems, where, blocked),
         "counterpoints": _statements(analysis.counterpoints, problems, where, blocked),
         "invalidation": _statements(analysis.invalidation, problems, where, blocked),
+        "review": review,
         "debate": debate,
         "data_status": status_bits,
         "cards": [_card(card, registry) for card in cards],
@@ -232,7 +240,8 @@ def build_note(
     problems: List[str] = []
     excluded: List[Dict[str, Any]] = []
     rid = report_id(spec.code, trade_date)
-    stocks = [_stock(spec, deck, analysis, registry, problems, excluded, frames, profiles) for analysis in analyses]
+    stocks = [_stock(spec, deck, analysis, registry, problems, excluded, frames, profiles, trade_date)
+              for analysis in analyses]
     broadcast = dict(broadcast or {"status": "not_run"})
     for stock in stocks:
         # Display only, outside the locked fields: what the broadcasts said about this stock.

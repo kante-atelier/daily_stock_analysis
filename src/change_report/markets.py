@@ -83,7 +83,7 @@ def _build_kr(settings: Settings) -> MarketSpec:
     from .providers.kr_dart import DartProvider
     from .providers.kr_ecos import EcosProvider
     from .providers.kr_kind import KindProvider
-    from .providers.kr_price import FdrPriceProvider, YfinancePriceProvider
+    from .providers.kr_price import FdrPriceProvider, RegularSessionPriceProvider, YfinancePriceProvider
     from .providers.sector import SectorProvider
     from .tracking import load_profiles
 
@@ -94,11 +94,12 @@ def _build_kr(settings: Settings) -> MarketSpec:
         currency="KRW",
         calendar="XKRX",
         report_time="20:30",
-        session_label="통합 시세 기준(KRX+NXT)",
-        session_note="종목 종가·거래량은 KRX 정규장과 넥스트레이드(NXT, 20시 마감)를 합친 값입니다. 코스피는 KRX 지수입니다.",
+        session_label="KRX 정규장 종가 기준",
+        session_note="종목 종가와 코스피는 모두 KRX 정규장(15:30) 값입니다. 거래량만 넥스트레이드(NXT, 20시 마감)를 합친 값입니다.",
         combined_close_time="20:00",
         securities=[Security(market="KR", code=code, name=name) for code, name in settings.watchlist],
         providers=[
+            RegularSessionPriceProvider(),
             FdrPriceProvider(),
             YfinancePriceProvider(),
             DartProvider(settings.dart_api_key, related=load_profiles().related_companies()),

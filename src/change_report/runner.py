@@ -24,13 +24,14 @@ from .llm import (
 )
 from .markets import MarketSpec, build_market
 from .models import Topic, market_key
-from .prompts import BUCKET_PROBABILITY
+from .prompts import BUCKET_PROBABILITY, PROMPT_VERSION
 from .providers.base import RunContext
 from .scoring import HORIZONS, SCORING_EVENT, SCORING_VERSION
 from .report import _esc, render_header, render_stock
 from .settings import Settings
 from .store import Store
 from .telegram import TelegramSender
+from .stocknote import digest as note_digest
 from .stocknote import publish as note_publish
 from .stocknote.lock import lock_hash
 from .stocknote.note import build_note, lock_rows_from, report_id as note_report_id
@@ -394,6 +395,7 @@ def run(
                         "issued_at": ctx.collected_at if not analysis.carried_over else "",
                         "carried_over": analysis.carried_over,
                     },
+                    "prompt_version": PROMPT_VERSION,
                     "scoring": {
                         "scoring_version": SCORING_VERSION,
                         "event": SCORING_EVENT,
@@ -454,13 +456,19 @@ def run(
     if settings.stocknote_enabled and settings.news_enabled and settings.news_max_articles:
         desk = NewsDesk(load_registry(), llm, settings.analysis_model, ledger,
                         max_articles=settings.news_max_articles, keywords=load_profiles().keywords_for(spec.securities))
-        since = datetime.combine(spec.previous_session(trade_date), time(15, 30), tzinfo=spec.tz)
+        previous = spec.previous_session(trade_date)
+        since = datetime.combine(previous, time(15, 30), tzinfo=spec.tz)
+        last_note = note_publish.ledger(state).get(note_report_id(spec.code, previous)) or {}
+        if last_note.get("created"):  # its news ran up to that moment: do not carry it twice
+            since = max(since, datetime.fromisoformat(last_note["created"]))
+        desk.carried = note_publish.news_titles(settings.data_dir, note_report_id(spec.code, previous))
         news = desk.collect(since, now, [security.name for security in spec.securities])
     broadcast: Dict[str, Any] = {}
+    tv_desk = None
     if settings.gemini_api_key:
         try:
-            broadcast = build_broadcast_desk(settings, llm, ledger, dry_run=dry_run).run(
-                trade_date, now, spec.securities, list(news.get("items", [])))
+            tv_desk = build_broadcast_desk(settings, llm, ledger, dry_run=dry_run)
+            broadcast = tv_desk.run(trade_date, now, spec.securities, list(news.get("items", [])))
         except Exception as exc:  # reference material only: never fail the report
             logger.warning("Broadcast digest failed (ignored): %s", type(exc).__name__)
             broadcast = {"status": "failed", "notes": ["방송 요약 실패(보고서는 그대로 보냄)"]}
@@ -490,6 +498,14 @@ def run(
             spec, deck, trade_date, now, analyses, report_key=report_key, locked_at=locked_at,
             frames=state.get("_frames", {}), ops_notes=ops_notes, common_risk=common, news=news, broadcast=broadcast,
         )
+        # The short edition (kante 2026-12-12): AI 의견 per holding and per pick, built after the lock.
+        # A failure leaves the long edition, which is still complete.
+        if settings.stocknote_seodang:
+            try:
+                note["digest"] = note_digest.build(note, llm, settings.analysis_model, desk=tv_desk, ledger=ledger)
+            except Exception as exc:
+                logger.warning("Short edition failed (long edition sent): %s", type(exc).__name__)
+                ops_notes.append("짧은 수첩을 만들지 못해 긴 수첩으로 보냄")
 
     outcome = RunOutcome(
         status="preview",

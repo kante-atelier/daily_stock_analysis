@@ -130,9 +130,13 @@ def test_digest_end_to_end_keeps_speaker_times_and_checks_numbers(tmp_path):
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
     llm = ScriptedLLM({
         "broadcast_overview": {"common": ["반도체 주도"], "split": []},
-        "broadcast_check": {"verdict": "일부 맞음", "lines": [
-            "최근 20거래일 주가 +12.3%로 이미 올랐다 [F2]",      # number not in the facts -> dropped
-            "공급계약 공시가 있다 [F5]"], "watch": "4분기 수주 감소"},
+        "broadcast_check": {"claims": [
+            {"claim": "주가가 이미 올랐다", "kind": "사실", "result": "확인",
+             "line": "최근 20거래일 주가 +12.3%로 이미 올랐다 [F2]"},      # number not in the facts -> line emptied
+            {"claim": "수주가 늘고 있다", "kind": "사실", "result": "확인 못 함", "line": "공급계약 공시가 있다 [F5]"},
+            {"claim": "HBM 실적이 좋아질 것", "kind": "전망", "result": "확인", "line": ""},  # a forecast is never judged
+            {"claim": "영업이익 99조 달성", "kind": "사실", "result": "확인", "line": ""}],  # invented number -> row dropped
+            "watch": "4분기 수주 감소"},
     })
     digest = make_desk(tmp_path, web, llm).run(DAY, NOW, [SAMSUNG, GS], news=[])
     assert digest["status"] == "ok"
@@ -142,7 +146,9 @@ def test_digest_end_to_end_keeps_speaker_times_and_checks_numbers(tmp_path):
     today = digest["picks"]["today"]
     stock = next(p for p in today if p["kind"] == "stock")
     sector = next(p for p in today if p["kind"] == "sector")
-    assert stock["affiliation"] == "유니스토리자산운용" and stock["check"]["verdict"] == "일부 맞음"
+    assert stock["affiliation"] == "유니스토리자산운용" and stock["check"]["verdict"] == "일부 확인"
+    assert [(c["claim"], c["result"]) for c in stock["check"]["claims"]] == [
+        ("주가가 이미 올랐다", "확인"), ("수주가 늘고 있다", "확인 못 함"), ("HBM 실적이 좋아질 것", "전망")]
     assert stock["check"]["lines"] == ["공급계약 공시가 있다 [F5]"]
     assert "check" not in sector  # sectors are not checked
     assert sector["has_numbers"] is False  # no figure in the basis: flagged
@@ -154,7 +160,7 @@ def test_digest_end_to_end_keeps_speaker_times_and_checks_numbers(tmp_path):
 def test_second_run_reuses_cached_video_and_recent_check(tmp_path):
     closing = PROGRAMS[1].playlist_id
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
-    llm = ScriptedLLM({"broadcast_check": {"verdict": "근거 맞음", "lines": [], "watch": ""}})
+    llm = ScriptedLLM({"broadcast_check": {"claims": [], "watch": ""}})
     make_desk(tmp_path, web, llm).run(DAY, NOW, [SAMSUNG])
     digest = make_desk(tmp_path, web, llm).run(DAY, NOW, [SAMSUNG])
     assert len(web.posts) == 1 and len(llm.calls) == 1
@@ -166,7 +172,7 @@ def test_checks_are_capped_per_day(tmp_path):
               "condition": "", "horizon": "", "tone": "관심", "has_numbers": False, "time": ""} for i in range(5)]
     closing = PROGRAMS[1].playlist_id
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])}, gemini=gemini_answer(picks=picks))
-    llm = ScriptedLLM({"broadcast_check": {"verdict": "근거 확인 안 됨", "lines": [], "watch": ""}})
+    llm = ScriptedLLM({"broadcast_check": {"claims": [], "watch": ""}})
     digest = make_desk(tmp_path, web, llm, max_checks=3).run(DAY, NOW, [SAMSUNG])
     assert sum(1 for p in digest["picks"]["today"] if p.get("check")) == 3
 
@@ -214,10 +220,12 @@ def test_text_and_note_rendering_show_label_and_stay_outside_the_verdict(tmp_pat
 
     closing = PROGRAMS[1].playlist_id
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
-    llm = ScriptedLLM({"broadcast_check": {"verdict": "일부 맞음", "lines": ["공급계약 공시가 있다 [F5]"], "watch": ""}})
+    llm = ScriptedLLM({"broadcast_check": {"claims": [
+        {"claim": "공급계약이 있다", "kind": "사실", "result": "확인", "line": "공급계약 공시가 있다 [F5]"},
+        {"claim": "실적이 는다", "kind": "사실", "result": "확인 못 함", "line": ""}], "watch": ""}})
     digest = make_desk(tmp_path, web, llm).run(DAY, NOW, [SAMSUNG])
     text = "\n".join(bc.render_messages(digest, _esc))
-    assert "🤖 AI 확인 의견 ─ 일부 맞음" in text and "추천" not in text.replace("멀린이 고른", "")
+    assert "🤖 AI 확인 의견 ─ 일부 확인" in text and "· 확인: 공급계약이 있다" in text and "추천" not in text.replace("멀린이 고른", "")
     assert bc.holding_text(digest, SAMSUNG).startswith("클로징벨 라이브 · 김장열(유니스토리자산운용): HBM 기대")
     note = {"broadcast": digest, "stocks": [{"name": "삼성전자", "security": "KR:005930",
                                              "broadcast": {"status": "ok", "mentions": digest["holdings"]["KR:005930"]}}]}
@@ -266,7 +274,7 @@ def test_monthly_cap_stops_only_the_billed_caption_path(tmp_path):
 def test_preview_never_writes_the_picks_ledger_or_check_log(tmp_path):
     closing = PROGRAMS[1].playlist_id
     web = FakeWeb({closing: feed([("v1", "클로징벨", "2026-12-08T06:20:00+00:00")])})
-    llm = ScriptedLLM({"broadcast_check": {"verdict": "근거 맞음", "lines": [], "watch": ""}})
+    llm = ScriptedLLM({"broadcast_check": {"claims": [], "watch": ""}})
     digest = make_desk(tmp_path, web, llm, dry_run=True).run(DAY, NOW, [SAMSUNG])
     assert digest["status"] == "ok" and digest["picks"]["today"]
     assert not (tmp_path / "broadcast" / "picks.json").exists()
@@ -287,3 +295,51 @@ def test_missing_program_is_named_in_text_and_note(tmp_path):
     assert empty["status"] == "no_videos" and note in bc.render_messages(empty, _esc)[0]
     page = "".join(_broadcast_pages({"broadcast": empty, "stocks": []}, _Terms(), []))
     assert "오늘의 방송" in page and "마켓 브리핑" in page
+
+
+def test_summary_rows_that_flip_the_captions_direction_are_dropped():
+    # 2026-12-11: the captions said "내년 금리 인상 한 번" and the summary said "인하는 1회".
+    snippets = [(1800.0, "어제 점도표가 두 번으로 바뀌었고"), (1809.0, "저희는 내년 금리 인상"),
+                (1813.0, "한 번 유지하고 있습니다."), (1877.0, "금리 인상 속도를 좀 내지 않을 수"),
+                (1890.0, "금리 인하는 두 번은 쉽지 않다"), (2338.0, "실적 전망도 상향 조정되거나")]
+    analysis = {
+        "outlook": ["시장은 반등을 기다림"],
+        "claims": [{"speaker": "A", "claim": "내년 미국 기준금리 인하는 1회에 그칠 것", "basis": "", "condition": "",
+                    "counter": "", "time": "30:09"},
+                   {"speaker": "A", "claim": "물가를 확인하며 대응", "basis": "확인하는 과정", "condition": "",
+                    "counter": "", "time": "39:00"}],
+        "picks": [{"name": "반도체", "claim": "주도주", "basis": "금리 인하 기대", "condition": "", "time": "30:20"}],
+        "warnings": [], "mentions": [], "numbers_to_check": [],
+    }
+    cleaned, dropped = bc.drop_flipped(analysis, snippets)
+    # The flipped claim goes; a flipped side field is emptied but the pick stays for the ledger.
+    assert [row["claim"] for row in cleaned["claims"]] == ["물가를 확인하며 대응"]
+    assert cleaned["picks"][0]["name"] == "반도체" and cleaned["picks"][0]["basis"] == ""
+    assert len(dropped) == 2 and all("인하↔인상" in line for line in dropped)
+    # "확인하다" is not "인하"; no captions means no check.
+    assert bc.flipped_words("확인하는 과정", "금리 인상") == []
+    assert bc.drop_flipped(analysis, []) == (analysis, [])
+
+
+def test_card_label_comes_from_the_fact_claims_only():
+    fact = lambda result: {"kind": "사실", "result": result}
+    assert bc.overall_verdict([fact("확인"), fact("확인")]) == "확인"
+    assert bc.overall_verdict([fact("확인"), fact("확인 못 함")]) == "일부 확인"
+    assert bc.overall_verdict([fact("확인"), fact("반대 자료 있음")]) == "반대 자료 있음"
+    assert bc.overall_verdict([{"kind": "전망", "result": "전망"}]) == "확인 못 함"
+    assert bc.overall_verdict([]) == "확인 못 함"
+
+
+def test_auditor_opinion_keeps_judgement_but_drops_made_up_numbers():
+    from src.change_report.broadcast import parse_check
+
+    numbered = ["F1. 최근 60거래일 주가 +42.6%"]
+    data = {"opinion": "근거가 약해 보입니다. 60거래일에 +42.6% 올라 기대가 이미 가격에 들어갔을 수 있습니다. 목표가는 12,000원입니다.",
+            "claims": [], "watch": ""}
+    opinion = parse_check(data, numbered, {"claim": "실적 개선", "basis": ""})["opinion"]
+    assert "근거가 약해" in opinion and "+42.6%" in opinion
+    assert "12,000" not in opinion
+    # "보다" ends in 다 but is not the end of a sentence: the sentence stays whole.
+    whole = parse_check({"opinion": "지금 들어가면 이미 나온 좋은 실적보다 앞으로의 걱정이 더 크게 보입니다.", "claims": [], "watch": ""},
+                        numbered, {"claim": "", "basis": ""})["opinion"]
+    assert whole.endswith("더 크게 보입니다.")

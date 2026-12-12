@@ -17,7 +17,7 @@ from .models import STATUS_LABEL_KO, TOPIC_LABEL_KO, DataStatus, EvidenceCard, S
 from .telegram import MAX_CHARS
 
 WEEKDAYS_KO = "월화수목금토일"
-DISCLAIMER = "투자 권유가 아닌 사실 정리 자료입니다. 주문은 직접 판단해서 하세요."
+DISCLAIMER = "멀린의 예측은 기록되고 채점되어 다음 예측을 고치는 데 쓰입니다. 주문은 선장님이 직접 넣습니다."
 _BAD_STATUS = (DataStatus.FETCH_FAILED, DataStatus.NO_PERMISSION, DataStatus.NOT_PUBLISHED)
 
 
@@ -61,10 +61,11 @@ def _evidence_line(card: EvidenceCard) -> str:
 
 
 def outlook_text(bucket: str) -> str:
-    """Bucket name with the fixed probability the program assigns to it."""
+    """Bucket name only. The fixed number behind each bucket (prompts.BUCKET_PROBABILITY) is a label, not
+    a measured probability, so it is kept in the records and no longer printed (2026-12-12)."""
     if bucket not in prompts.BUCKET_PROBABILITY:
         return "판단 보류"
-    return f"{bucket}(약 {prompts.BUCKET_PROBABILITY[bucket] * 100:.0f}%)"
+    return bucket
 
 
 def status_tag(analysis: StockAnalysis) -> str:

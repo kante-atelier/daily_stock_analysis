@@ -158,7 +158,7 @@ class Settings:
     notion_parent_page_id: str = ""
     # News articles for the market explanation only (never for verdicts). Off unless set in the env.
     news_enabled: bool = False
-    news_max_articles: int = 12
+    news_max_articles: int = 6
     # Broadcast (YouTube) summary for the note only (never for verdicts). Runs only with a Gemini key.
     gemini_api_key: str = ""
     broadcast_model: str = "gemini-flash-latest"
@@ -225,7 +225,7 @@ class Settings:
             notion_token=_env("NOTION_TOKEN"),
             notion_parent_page_id=notion_page_id(_env("NOTION_PARENT_PAGE_ID")),
             news_enabled=_env_bool("NEWS_ENABLED", True),
-            news_max_articles=max(0, _env_int("NEWS_MAX_ARTICLES", 12)),
+            news_max_articles=max(0, _env_int("NEWS_MAX_ARTICLES", 6)),
             gemini_api_key=_env("BROADCAST_GEMINI_API_KEY") or _env("GEMINI_API_KEY"),
             broadcast_model=_env("BROADCAST_GEMINI_MODEL", "gemini-flash-latest"),
             broadcast_programs=_env("BROADCAST_PROGRAMS", DEFAULT_PROGRAMS),

@@ -45,6 +45,15 @@ def ledger(state: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return state.setdefault("stocknote", {})
 
 
+def news_titles(data_dir: Path, report_id: str) -> List[str]:
+    """Titles of the articles a past note carried; empty when that note is not there."""
+    try:
+        note = json.loads((Path(data_dir) / "notes" / f"{report_id}.json").read_text(encoding="utf-8"))
+        return [str(item["title"]) for item in (note.get("news") or {}).get("items") or []]
+    except (OSError, ValueError, KeyError, AttributeError):
+        return []
+
+
 def make_files(note: Dict[str, Any], data_dir: Path, locked_hash: str, pdf: bool = True,
                seodang_script: str = "") -> NoteFiles:
     """Write note.json and HTML, then the PDF. The PDF is skipped if the lock does not match.

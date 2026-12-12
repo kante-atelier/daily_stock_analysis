@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 멀린 백테스트(시험 항해) on macOS: schedule / run / status / uninstall.
 #
-#   bash scripts/merlin_backtest_macos.sh install [VAULT_GENERATED_DIR]  # every Tue-Sat 03:30, after each trading day
+#   bash scripts/merlin_backtest_macos.sh install [VAULT_GENERATED_DIR]  # every Tue-Sat 06:10: after the US close (06:00 KST in winter) and clear of the 03:30 롱룸 PDF indexing
 #   bash scripts/merlin_backtest_macos.sh run                            # one voyage now
 #   bash scripts/merlin_backtest_macos.sh status                         # scheduled? last voyage and log lines
 #   bash scripts/merlin_backtest_macos.sh uninstall                      # remove the schedule (keeps data)
@@ -54,7 +54,7 @@ $out_args
   <array>
 PLIST_EOF
     for day in 2 3 4 5 6; do
-      printf '    <dict><key>Weekday</key><integer>%s</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>\n' "$day"
+      printf '    <dict><key>Weekday</key><integer>%s</integer><key>Hour</key><integer>6</integer><key>Minute</key><integer>10</integer></dict>\n' "$day"
     done
     cat <<PLIST_EOF
   </array>
@@ -78,7 +78,7 @@ cmd_install() {
   write_plist "$vault"
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
-  say "시험 항해 예약 완료: 화~토 새벽 03:30 (장이 열린 다음 날 새벽, 맥이 잠들어 있었으면 깨어날 때 실행)"
+  say "시험 항해 예약 완료: 화~토 새벽 06:10 (미국 장 마감 뒤, 롱룸 03:30 색인과 겹치지 않게. 장이 열린 다음 날 새벽, 맥이 잠들어 있었으면 깨어날 때 실행)"
   if [ -n "$vault" ]; then
     say "볼트 쪽 갱신 위치: $vault/멀린 테크놀로지"
   else
@@ -102,7 +102,7 @@ cmd_run() {
 
 cmd_status() {
   if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-    say "시험 항해 예약: 등록됨 (화~토 03:30)"
+    say "시험 항해 예약: 등록됨 (화~토 06:10)"
   else
     say "시험 항해 예약: 등록 안 됨"
   fi

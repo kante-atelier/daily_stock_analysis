@@ -66,7 +66,7 @@ python scripts/merlin_signal_lab.py pages --out <볼트>/해적단/wiki/_generat
 ## 정기 시험 항해 (맥북 예약)
 
 - `voyage --out DIR`: fetch → audit → backtest → regimes → overseas → eras → daily → pages 를 한 단계씩 따로 돌린다(한 단계가 실패해도 나머지는 진행). 동시에 두 번 돌지 않게 잠근다. 결과 요약: `signal_lab/voyage.json`, 누적 기록: `signal_lab/voyage_log.jsonl`.
-- 예약: `bash scripts/merlin_backtest_macos.sh install [볼트 _generated 폴더]` → 화~토 03:30(장이 열린 다음 날 새벽, 저녁 수첩 20:05·21:30과 겹치지 않음). 볼트 폴더를 안 주면 `~/Vibe Coding/Dev/GIS/vault/해적단/wiki/_generated`가 있을 때 거기에 쓴다. `run`·`status`·`uninstall`도 있다. 로그: `logs/backtest.log`.
+- 예약: `bash scripts/merlin_backtest_macos.sh install [볼트 _generated 폴더]` → 화~토 06:10(미국 장 마감 06:00 뒤라 그날 새벽 미국 종가까지 들어감. 맥의 롱룸 PDF 색인 03:30, 저녁 수첩 20:05·21:30과 겹치지 않음). 볼트 폴더를 안 주면 `~/Vibe Coding/Dev/GIS/vault/해적단/wiki/_generated`가 있을 때 거기에 쓴다. `run`·`status`·`uninstall`도 있다. 로그: `logs/backtest.log`.
 - AI 호출·발송 없음. 판단하는 둘째 겹(항해사 회의)은 설계 중.
 
 ## 채택된 보유 규칙: 미국 반도체 밤사이 (선장 채택 2026-12-12)

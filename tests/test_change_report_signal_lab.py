@@ -300,3 +300,29 @@ def test_regimes_find_an_edge_that_only_lives_in_the_ai_era_and_follow_it_withou
     assert found["now"]["drop5_day"]["5"]["state"] in ("holding", "fading")
     groups = found["follow"]["5"]["groups"]
     assert groups["holding"]["cases"] > 0 and groups["holding"]["next_edge_pct"] > groups["not_alive"]["next_edge_pct"]
+
+
+def test_fetch_falls_back_to_the_saved_universe_when_the_krx_listing_fails(tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    import sys
+    import types
+
+    spec = importlib.util.spec_from_file_location("merlin_signal_lab_cli", "scripts/merlin_signal_lab.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    fake = types.ModuleType("FinanceDataReader")
+
+    def listing(_market):
+        raise ValueError("Failed to load data from http://data.krx.co.kr/")
+
+    fake.StockListing = listing
+    fake.DataReader = lambda symbol, start, end: make_stock(int(symbol) if symbol.isdigit() else 7).iloc[:30]
+    monkeypatch.setitem(sys.modules, "FinanceDataReader", fake)
+    (tmp_path / "universe.json").write_text(json.dumps({"codes": ["000001", "000002"], "to": "2026-12-11"}))
+    assert cli.fetch(tmp_path, 200, 1, []) == 0
+    saved = json.loads((tmp_path / "universe.json").read_text())
+    assert saved["codes"] == ["000001", "000002"] and "saved universe" in saved["basis"]
+    assert (tmp_path / "prices" / "000002.csv").exists() and (tmp_path / "index.csv").exists()
+    (tmp_path / "universe.json").unlink()
+    assert cli.fetch(tmp_path, 200, 1, []) == 1  # nothing to fall back on

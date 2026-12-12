@@ -52,9 +52,19 @@ def _read(path: Path) -> Dict[str, Any]:
 def fetch(lab: Path, top: int, years: int, watchlist) -> int:
     import FinanceDataReader as fdr
 
-    listing = fdr.StockListing("KOSPI")
-    listing = listing[listing["Marcap"].notna()].sort_values("Marcap", ascending=False)
-    codes = [str(code) for code in listing["Code"].head(top)]
+    basis = f"KOSPI market cap top {top}"
+    try:
+        listing = fdr.StockListing("KOSPI")
+        listing = listing[listing["Marcap"].notna()].sort_values("Marcap", ascending=False)
+        codes = [str(code) for code in listing["Code"].head(top)]
+    except Exception as exc:  # KRX sometimes answers the listing call with an HTML page
+        saved = _read(lab / "universe.json")
+        codes = [str(code) for code in saved.get("codes", [])][:top]
+        if not codes:
+            logger.error("KOSPI listing failed (%s) and no saved universe to fall back on", type(exc).__name__)
+            return 1
+        basis = f"saved universe from {saved.get('to', '?')} (KOSPI listing failed: {type(exc).__name__})"
+        logger.warning("KOSPI listing failed (%s): using the %d saved codes", type(exc).__name__, len(codes))
     codes += [code for code, _ in watchlist if code not in codes]
     end = date.today()
     start = end - timedelta(days=365 * years + 30)
@@ -74,7 +84,7 @@ def fetch(lab: Path, top: int, years: int, watchlist) -> int:
         target = (lab / "index.csv") if symbol == "KS11" else prices / f"{symbol}.csv"
         frame.to_csv(target)
     _save(lab / "universe.json", {
-        "basis": f"KOSPI market cap top {top} on {end.isoformat()} plus the watchlist (today's list: delisted stocks are absent)",
+        "basis": f"{basis} on {end.isoformat()} plus the watchlist (a current list: delisted stocks are absent)",
         "source": "FinanceDataReader (stock rows are the KRX+NXT combined day since NXT opened)",
         "from": start.isoformat(), "to": end.isoformat(), "codes": [c for c in codes if c not in failed], "failed": failed,
     })

@@ -123,3 +123,35 @@ def study(stock: pd.DataFrame, index: Optional[pd.DataFrame], us: pd.DataFrame, 
                 "ai_era": in_era,
             }
     return result
+
+
+CHIP_CODES = ("005930", "000660")  # the stocks the rule was tested on (kante adopted it 2026-12-12)
+
+
+def chip_overnight_rule(lab: Any, code: str, today: Optional[pd.Timestamp] = None) -> Optional[str]:
+    """The adopted holding rule for Samsung and SK hynix, with tonight's thresholds, as one fact line.
+
+    The note goes out before the US session that decides tomorrow's Korean open, so the rule is
+    conditional: the thresholds are the trailing 250-session 80th and 20th percentiles of the
+    Philadelphia chip index, the same cut the test used. None when the stock is not a chip stock or
+    the saved US table is missing or stale.
+    """
+    from pathlib import Path
+
+    if code not in CHIP_CODES:
+        return None
+    path = Path(lab) / "us" / "SOX.csv"
+    if not path.exists():
+        return None
+    close = pd.read_csv(path, index_col=0, parse_dates=True)["Close"].astype(float).sort_index()
+    change = close.pct_change().dropna() * 100.0
+    if len(change) < MIN_HISTORY:
+        return None
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    if (today - change.index[-1]).days > 10:
+        return None
+    window = change.iloc[-WINDOW:]
+    up, down = float(window.quantile(QUANTILE)), float(window.quantile(1.0 - QUANTILE))
+    return (f"미국 반도체 밤사이 규칙(10년 검증, 선장 채택): 오늘 밤 필라델피아 반도체지수가 {up:+.1f}% 이상 오르면 "
+            f"내일 이 종목은 시가가 1~2% 뜨지만 시가 이후로는 시장보다 약했습니다. 그날은 시가 추격 매수 금지, "
+            f"보유분 일부는 시가에 정리. {down:+.1f}% 이하로 내리면 반대로 시가가 바닥인 경우가 많아 시가 투매 금지.")

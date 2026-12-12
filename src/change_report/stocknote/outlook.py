@@ -43,6 +43,7 @@ SYSTEM = """당신은 멀린의 투자 의견 담당입니다. 한 사람의 관
 - 차트 지표 하나만으로 시점을 단정하지 않습니다. 코스피 상위 종목 10년치 검증에서 볼린저·RSI·이동평균 신호만으로는 거래 비용을 넘는 우위가 없었습니다. 차트는 위치(많이 올랐는지, 밴드 어디쯤인지)를 보는 데 쓰고, 방향은 업황·뉴스·수급과 엮어 정합니다.
 - 업황에 대한 일반적인 지식으로 추론해도 됩니다. 확실하지 않은 것을 나열하지 말고 판단을 말합니다.
 - 보유 여부는 모릅니다. 매수 타이밍, 매도(비중 축소) 타이밍을 분명히 말합니다. 예: "지금은 사지 말고 밴드 하단까지 기다렸다가 나눠 사십시오", "반등 때 일부 파는 쪽이 낫습니다".
+- 자료에 "미국 반도체 밤사이 규칙"이 있으면 선장이 채택한 행동 규칙입니다. 매수·매도 타이밍을 말할 때 그 조건(오늘 밤 미국 반도체 급등·급락)과 내일 시가 행동을 한 문장으로 반영합니다.
 - "참고용", "투자 권유 아님" 같은 면책 문구는 쓰지 않습니다."""
 
 SCHEMA: Dict[str, Any] = {
@@ -109,6 +110,23 @@ def _facts(note: Dict[str, Any], stock: Dict[str, Any], chart: List[str]) -> Lis
     return facts
 
 
+def _chip_rule(desk: Any, code: str, trade_date: date) -> Optional[str]:
+    """The adopted US-chip overnight rule for Samsung and SK hynix, from the nightly backtest's saved US table."""
+    folder = getattr(desk, "data_dir", None)
+    if folder is None:
+        return None
+    from pathlib import Path
+
+    from ..signal_lab import overseas
+
+    lab = Path(folder).parent / "signal_lab"  # desk.data_dir is <data dir>/broadcast
+    try:
+        return overseas.chip_overnight_rule(lab, code, trade_date)
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning("Chip overnight rule skipped: %s", type(exc).__name__)
+        return None
+
+
 def _checked(text: str, source: str) -> str:
     """Sentences whose numbers are all in the facts (periods excepted)."""
     keep = [part for part in re.split(r"(?<=[.!?])\s+", text.strip())
@@ -139,6 +157,9 @@ def opinion(note: Dict[str, Any], stock: Dict[str, Any], desk: Any, llm: Any, mo
     if not chart:
         return None
     facts = _facts(note, stock, chart)
+    rule = _chip_rule(desk, stock["code"], trade_date)
+    if rule:
+        facts.append(rule)
     user = (f"종목: {stock['name']} ({stock['code']})\n멀린 판정(코스피 대비 20거래일): {stock.get('verdict', '')}\n\n자료:\n"
             + "\n".join(f"- {fact}" for fact in facts))
     try:

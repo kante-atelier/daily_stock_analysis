@@ -68,3 +68,9 @@ python scripts/merlin_signal_lab.py pages --out <볼트>/해적단/wiki/_generat
 - `voyage --out DIR`: fetch → audit → backtest → regimes → overseas → eras → daily → pages 를 한 단계씩 따로 돌린다(한 단계가 실패해도 나머지는 진행). 동시에 두 번 돌지 않게 잠근다. 결과 요약: `signal_lab/voyage.json`, 누적 기록: `signal_lab/voyage_log.jsonl`.
 - 예약: `bash scripts/merlin_backtest_macos.sh install [볼트 _generated 폴더]` → 화~토 03:30(장이 열린 다음 날 새벽, 저녁 수첩 20:05·21:30과 겹치지 않음). 볼트 폴더를 안 주면 `~/Vibe Coding/Dev/GIS/vault/해적단/wiki/_generated`가 있을 때 거기에 쓴다. `run`·`status`·`uninstall`도 있다. 로그: `logs/backtest.log`.
 - AI 호출·발송 없음. 판단하는 둘째 겹(항해사 회의)은 설계 중.
+
+## 채택된 보유 규칙: 미국 반도체 밤사이 (선장 채택 2026-12-12)
+
+- 근거: `overseas` 시험에서 삼성전자·SK하이닉스 × 미국 5개(필라델피아 반도체지수·엔비디아·마이크론·AMD·TSMC) 10쌍 모두, 미국 급등 다음 날 시가가 1~2% 뜨고 시가 이후로는 시장보다 평균 0.3~0.4%p 약했다(하이닉스×엔비디아 t −4.45, AI 시대에 더 강함). 급락 다음 날은 반대.
+- 쓰는 곳: 수첩 AI 의견(`stocknote/outlook.py`)에 두 종목만 "미국 반도체 밤사이 규칙" 자료 한 줄이 붙는다. 수첩은 미국 장 전에 나가므로 조건부로 쓴다: 오늘 밤 반도체지수가 직전 250거래일 상위 20% 문턱 이상 오르면 내일 시가 추격 매수 금지·보유분 일부 시가 정리, 하위 20% 문턱 이하로 내리면 시가 투매 금지. 문턱은 시험 항해가 저장한 `signal_lab/us/SOX.csv`로 계산하고, 그 표가 10일 넘게 묵었으면 붙이지 않는다.
+- 판정 엔진(코스피 대비 5·20거래일 판정)과 채점은 바꾸지 않았다.

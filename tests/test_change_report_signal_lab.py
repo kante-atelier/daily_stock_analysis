@@ -250,11 +250,13 @@ def test_overseas_uses_only_the_us_session_before_the_korean_day_and_finds_a_pla
         open_.append(o)
         close.append(last)
     stock = pd.DataFrame({"Open": open_, "Close": close}, index=kr_days)
+    stock.iloc[300, stock.columns.get_loc("Open")] = 0.0  # a suspended day, as in Samsung's 2018 split
     night = overseas.us_overnight(us, kr_days)
     assert night.iloc[5] == pytest.approx(us_change.iloc[5] * 100.0)  # Korean day 5 = US day 6, sees US day 5
     found = overseas.study(stock, None, us, rules=REGISTRY["rules"])
     assert found["correlation"]["gap"]["all"] > 0.9 and found["correlation"]["open_1"]["all"] > 0.4
     up = found["events"]["us_up_big"]["horizons"]["1"]
+    assert np.isfinite(up["mean_pct"]) and np.isfinite(up["t"])
     assert up["status"] == "adopted" and up["difference_pct"] > 0.5 and up["measure"] == "open_1"
 
 

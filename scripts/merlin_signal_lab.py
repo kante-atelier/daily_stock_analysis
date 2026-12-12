@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""멀린 테크놀로지: test price techniques on history, follow them daily, write the vault pages.
+"""멀린 테크놀로지 백테스트 (별칭: 시험 항해): test techniques on history, follow them daily, write the vault pages.
 
 Examples
 --------
@@ -11,6 +11,7 @@ python scripts/merlin_signal_lab.py daily            # today's firings across th
 python scripts/merlin_signal_lab.py pages --out DIR  # write the 멀린 테크놀로지 pages under DIR
 python scripts/merlin_signal_lab.py overseas         # US chip/AI stocks overnight -> Samsung, SK hynix next day
 python scripts/merlin_signal_lab.py regimes          # when each technique worked, by half-year and market state
+python scripts/merlin_signal_lab.py voyage --out DIR # 시험 항해: every step above in order (the nightly schedule)
 python scripts/merlin_signal_lab.py eras             # internet era vs AI era on Nasdaq, SOX, KOSPI, Samsung
 
 No AI is called and nothing is sent. Files go under <data dir>/signal_lab/.
@@ -158,13 +159,45 @@ def era_study(lab: Path) -> int:
     return 0 if series else 1
 
 
+VOYAGE_STEPS = ("fetch", "audit", "backtest", "regimes", "overseas", "eras", "daily", "pages")
+
+
+def voyage(lab: Path, out: str) -> int:
+    """시험 항해: run every step as its own process so one failure does not stop the rest."""
+    import fcntl
+    import subprocess
+    import time
+
+    lab.mkdir(parents=True, exist_ok=True)
+    lock = open(lab / ".voyage.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        logger.error("Another voyage is running: skipped")
+        return 1
+    started = time.time()
+    steps = []
+    for step in VOYAGE_STEPS:
+        command = [sys.executable, str(Path(__file__).resolve()), step] + (["--out", out] if step == "pages" and out else [])
+        begun = time.time()
+        code = subprocess.run(command, cwd=str(ROOT)).returncode
+        steps.append({"step": step, "exit": code, "seconds": round(time.time() - begun, 1)})
+        logger.info("Voyage step %s exit %d", step, code)
+    body = {"started": date.today().isoformat(), "minutes": round((time.time() - started) / 60.0, 1),
+            "steps": steps, "failed": [row["step"] for row in steps if row["exit"] != 0]}
+    _save(lab / "voyage.json", body)
+    with open(lab / "voyage_log.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(body, ensure_ascii=False) + "\n")
+    return 0 if not body["failed"] else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Merlin signal lab")
-    parser.add_argument("command", choices=("fetch", "audit", "backtest", "daily", "pages", "overseas", "eras", "regimes"))
+    parser.add_argument("command", choices=("fetch", "audit", "backtest", "daily", "pages", "overseas", "eras", "regimes", "voyage"))
     parser.add_argument("--top", type=int, default=200, help="fetch: how many of the largest KOSPI stocks")
     parser.add_argument("--years", type=int, default=10, help="fetch: years of history")
     parser.add_argument("--date", default="", help="daily: trade date (default: the last date in the index table)")
-    parser.add_argument("--out", default="", help="pages: folder that will hold the 멀린 테크놀로지 folder")
+    parser.add_argument("--out", default="", help="pages, voyage: folder that will hold the 멀린 테크놀로지 folder")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
@@ -185,6 +218,8 @@ def main() -> int:
     registry = conditions.load_registry()
     watch_codes = [code for code, _ in settings.watchlist]
 
+    if args.command == "voyage":
+        return voyage(lab, args.out)
     if args.command == "fetch":
         return fetch(lab, args.top, args.years, settings.watchlist)
     if args.command == "overseas":

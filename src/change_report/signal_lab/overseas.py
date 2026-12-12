@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, Optional
 
 import pandas as pd
 
-from . import costs
+from . import conditions, costs
 
 US_SYMBOLS = {"^SOX": "필라델피아 반도체지수", "NVDA": "엔비디아", "MU": "마이크론", "AMD": "AMD", "TSM": "TSMC"}
 WINDOW, QUANTILE, MIN_HISTORY = 250, 0.8, 120
@@ -41,7 +41,7 @@ def us_overnight(us: pd.DataFrame, korean_days: pd.DatetimeIndex) -> pd.Series:
 
 
 def korean_moves(stock: pd.DataFrame, index: Optional[pd.DataFrame], horizons: Iterable[int]) -> pd.DataFrame:
-    rows = stock.sort_index()
+    rows = conditions.clean(stock)  # suspended days carry Open=0; such rows are dropped, never filled
     out = pd.DataFrame(index=rows.index)
     out["gap"] = (rows["Open"] / rows["Close"].shift(1) - 1.0) * 100.0
     for h in horizons:

@@ -43,13 +43,39 @@ def build_panel(frames: Dict[str, pd.DataFrame], registry: Dict[str, Any]) -> pd
         rows = conditions.clean(frame)
         if len(rows) < 2:
             continue
-        part = pd.concat([conditions.flags(rows, registry), forward_returns(rows, registry["horizons"])], axis=1)
+        part = pd.concat([conditions.flags(rows, registry), forward_returns(rows, registry["horizons"]),
+                          conditions.measures(rows)], axis=1)
         part.insert(0, "code", code)
         part.index.name = "date"
         parts.append(part.reset_index())
     if not parts:
         return pd.DataFrame(columns=["date", "code"])
-    return pd.concat(parts, ignore_index=True)
+    return rank_flags(pd.concat(parts, ignore_index=True), registry)
+
+
+def rank_flags(panel: pd.DataFrame, registry: Dict[str, Any]) -> pd.DataFrame:
+    """Fill in the cross-sectional techniques: the top or bottom share of the universe on each selection day.
+
+    Selection days are the last session of each month or week. A day with too few ranked
+    stocks selects nothing.
+    """
+    rule = registry["rules"]["cross_section"]
+    days = pd.Series(sorted(panel["date"].unique()))
+    last_of = {
+        "month": set(days.groupby([days.dt.year, days.dt.month]).max()),
+        "week": set(days.groupby([days.dt.isocalendar().year, days.dt.isocalendar().week]).max()),
+    }
+    ranks: Dict[str, pd.Series] = {}
+    for name, technique in registry["techniques"].items():
+        if not technique.get("cross_section"):
+            continue
+        measure, side, when = (technique["params"][key] for key in ("measure", "side", "rebalance"))
+        if measure not in ranks:
+            grouped = panel.groupby("date")[measure]
+            ranks[measure] = grouped.rank(pct=True).where(grouped.transform("count") >= rule["min_names"])
+        picked = ranks[measure] > 1.0 - rule["share"] if side == "top" else ranks[measure] <= rule["share"]
+        panel[name] = (picked & panel["date"].isin(last_of[when])).fillna(False).astype(bool)
+    return panel
 
 
 def _stats(panel: pd.DataFrame, flag: pd.Series, horizon: int) -> Dict[str, Any]:
@@ -69,11 +95,24 @@ def _stats(panel: pd.DataFrame, flag: pd.Series, horizon: int) -> Dict[str, Any]
     difference = by_date - base.groupby("date")[column].mean().reindex(by_date.index)
     out.update(dates=int(len(by_date)), up_rate=float((events[column] > 0).mean()),
                mean_pct=float(events[column].mean()), excess_pct=float(difference.mean()))
-    independent = len(difference) / horizon  # windows that start within h sessions of each other overlap
+    independent = _independent(base["date"], difference.index, horizon)
     spread = float(difference.std(ddof=1)) if len(difference) > 1 else 0.0
     if independent >= 2 and spread > 0:
         out["t"] = float(difference.mean() / (spread / math.sqrt(independent)))
     return out
+
+
+def _independent(all_dates: pd.Series, event_dates: pd.Index, horizon: int) -> float:
+    """How many non-overlapping windows the event dates are worth.
+
+    Two windows that start ``g`` sessions apart overlap unless ``g >= horizon``; each date adds
+    ``min(1, g / horizon)``. Daily events count for about one in ``horizon``; monthly picks over a
+    20-session horizon count in full.
+    """
+    sessions = pd.Index(sorted(all_dates.unique()))
+    positions = sessions.get_indexer(event_dates)
+    gaps = pd.Series(positions).sort_values().diff().dropna()
+    return 1.0 + float((gaps / horizon).clip(upper=1.0).sum()) if len(positions) else 0.0
 
 
 def _decide(expect: str, discovery: Dict[str, Any], validation: Dict[str, Any], min_t: float, rules: Dict[str, Any]) -> str:
@@ -123,7 +162,8 @@ def run(frames: Dict[str, pd.DataFrame], registry: Dict[str, Any], watchlist: It
             "horizons": {str(h): _evaluate(panel, panel[name], expect, h, split_date,
                                            rules["adopt"]["min_t_registered"], rules) for h in horizons},
         }
-    for first, second in combinations(names, 2):
+    events_only = [name for name in names if not registry["techniques"][name].get("cross_section")]
+    for first, second in combinations(events_only, 2):
         expect = registry["techniques"][first]["expect"]
         if expect != registry["techniques"][second]["expect"]:
             continue
@@ -136,6 +176,9 @@ def run(frames: Dict[str, pd.DataFrame], registry: Dict[str, Any], watchlist: It
                                            rules["adopt"]["min_t_generated"], rules) for h in horizons},
         }
     result["hypotheses_tested"] = (len(result["techniques"]) + len(result["pairs"])) * len(horizons)
+    # With many hypotheses some pass by luck: t >= 2 in the hypothesis direction is about 2.3% of noise,
+    # and the earlier period agreeing about half of that. A rough count of passes pure noise would give.
+    result["expected_lucky_adoptions"] = round(len(result["techniques"]) * len(horizons) * 0.0114, 1)
     for code in watchlist:
         own = panel[panel["code"] == code]
         if not len(own):

@@ -194,4 +194,38 @@ def test_every_price_strategy_of_the_original_list_is_in_the_registry():
     originals = {path.stem for path in (Path(__file__).resolve().parents[1] / "strategies").glob("*.yaml")}
     covered = {technique["origin"] for technique in REGISTRY["techniques"].values() if technique.get("origin")}
     assert covered | set(REGISTRY["not_price_rules"]) == originals
-    assert set(REGISTRY["techniques"]) == set(conditions._FUNCTIONS)
+    events = {name for name, technique in REGISTRY["techniques"].items() if not technique.get("cross_section")}
+    assert events == set(conditions._FUNCTIONS)
+
+
+def test_cross_sectional_techniques_pick_a_fifth_on_selection_days_without_looking_ahead(universe):
+    panel = backtest.build_panel(universe, REGISTRY)
+    picked = panel[panel["mom_12_1_top"]]
+    days = pd.Series(sorted(panel["date"].unique()))
+    month_ends = set(days.groupby([days.dt.year, days.dt.month]).max())
+    assert len(picked) and set(picked["date"]) <= month_ends
+    assert set(picked.groupby("date").size()) == {12}  # a fifth of 60 stocks
+    one_day = picked["date"].iloc[-1]
+    ranked = panel[panel["date"] == one_day].sort_values("mom_12_1", ascending=False)
+    assert set(ranked["code"].head(12)) == set(picked[picked["date"] == one_day]["code"])
+    assert set(panel[panel["reversal_1w_bottom"]]["date"]) <= set(days.groupby([days.dt.isocalendar().year, days.dt.isocalendar().week]).max())
+    cut = {code: frame.iloc[:1000] for code, frame in universe.items()}
+    early = backtest.build_panel(cut, REGISTRY)
+    day = sorted(set(early[early["low_volatility"]]["date"]))[-2]  # not the cut's own last day: that one is a partial month
+    assert set(early[(early["date"] == day) & early["low_volatility"]]["code"]) == \
+        set(panel[(panel["date"] == day) & panel["low_volatility"]]["code"])
+
+
+def test_a_planted_cross_sectional_effect_is_found():
+    rng = np.random.default_rng(7)
+    frames = {}
+    for code in range(60):
+        drift = (code % 5 - 2) * 0.0008  # some stocks keep rising, some keep falling: momentum by construction
+        close = 10000.0 * np.cumprod(1.0 + rng.normal(drift, 0.015, len(DAYS)))
+        open_ = np.concatenate([[10000.0], close[:-1]])
+        frames[f"{code:06d}"] = pd.DataFrame({"Open": open_, "High": np.maximum(open_, close), "Low": np.minimum(open_, close),
+                                              "Close": close, "Volume": 1000.0}, index=DAYS)
+    found = backtest.run(frames, REGISTRY)["techniques"]
+    assert found["mom_12_1_top"]["horizons"]["20"]["status"] == backtest.ADOPTED
+    assert found["mom_12_1_bottom"]["horizons"]["20"]["status"] == backtest.ADOPTED
+    assert found["reversal_1m_bottom"]["horizons"]["20"]["status"] != backtest.ADOPTED

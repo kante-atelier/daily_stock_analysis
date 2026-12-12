@@ -254,8 +254,28 @@ def flags(frame: pd.DataFrame, registry: Dict[str, Any]) -> pd.DataFrame:
     rows = clean(frame)
     out = pd.DataFrame(index=rows.index)
     for name, technique in registry["techniques"].items():
-        out[name] = _FUNCTIONS[name](rows, technique["params"]).astype(bool) if len(rows) else False
+        if technique.get("cross_section"):
+            out[name] = False  # needs the whole universe on that date: see backtest.rank_flags
+        else:
+            out[name] = _FUNCTIONS[name](rows, technique["params"]).astype(bool) if len(rows) else False
     return out
+
+
+def measures(frame: pd.DataFrame) -> pd.DataFrame:
+    """Per-stock numbers that cross-sectional techniques rank across the universe. Day t uses rows up to t."""
+    rows = clean(frame)
+    close, change = rows["Close"], rows["Close"].pct_change()
+    return pd.DataFrame({
+        "mom_12_1": close.shift(21) / close.shift(252) - 1.0,  # the last month is left out on purpose
+        "ret_21": close / close.shift(21) - 1.0,
+        "ret_5": close / close.shift(5) - 1.0,
+        "vol_60": change.rolling(60).std(),
+        "high_252": close / rows["High"].rolling(252).max(),
+        "max_21": change.rolling(21).max(),
+    }, index=rows.index)
+
+
+MEASURES = ("mom_12_1", "ret_21", "ret_5", "vol_60", "high_252", "max_21")
 
 
 def technique_version(name: str, registry: Dict[str, Any]) -> str:

@@ -54,7 +54,9 @@ def build(registry: Dict[str, Any], results: Dict[str, Any], live: Optional[Dict
         "멀린이 쓰는 기법의 장부입니다. 기법은 가설을 먼저 적고, 과거 가격으로 시험한 뒤, 통과한 것만 씁니다.\n\n",
         f"시험 범위: 종목 {results.get('universe', 0)}개, {results.get('from', '-')} ~ {results.get('to', '-')}. "
         f"{results.get('split_date', '-')}까지를 찾는 기간, 그 뒤를 확인 기간으로 나눴습니다. "
-        f"세어 본 가설은 모두 {results.get('hypotheses_tested', 0)}개입니다.\n\n",
+        f"세어 본 가설은 모두 {results.get('hypotheses_tested', 0)}개입니다. 가설이 많으면 운으로 통과하는 것이 생깁니다. "
+        f"아무 효과가 없어도 약 {results.get('expected_lucky_adoptions', 0)}칸은 채택될 수 있으니, 채택 칸 수가 이보다 "
+        "뚜렷이 많을 때만 우연이 아니라고 봅니다.\n\n",
         "| 기법 | 가설 | 상태 | 버전 |\n| --- | --- | --- | --- |\n",
     ]
     for name, technique in registry["techniques"].items():

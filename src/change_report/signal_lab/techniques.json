@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "registered": "2026-12-12",
   "horizons": [
     1,
@@ -34,6 +34,10 @@
         "보통": 2,
         "낮음": 1
       }
+    },
+    "cross_section": {
+      "share": 0.2,
+      "min_names": 50
     }
   },
   "techniques": {
@@ -381,6 +385,182 @@
       },
       "origin": "vcp_breakout",
       "registered": "2026-12-12"
+    },
+    "mom_12_1_top": {
+      "name": "12-1개월 모멘텀 상위",
+      "definition": "최근 1개월을 뺀 지난 12개월 수익률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "지난 1년 많이 오른 종목이 다음 달에도 더 오른다 (Jegadeesh·Titman 1993).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "mom_12_1",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "mom_12_1_bottom": {
+      "name": "12-1개월 모멘텀 하위",
+      "definition": "최근 1개월을 뺀 지난 12개월 수익률이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "지난 1년 많이 내린 종목이 다음 달에도 더 내린다 (Jegadeesh·Titman 1993).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "mom_12_1",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1m_bottom": {
+      "name": "1개월 반전: 많이 내린 종목",
+      "definition": "지난 21거래일 수익률이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "한 달 동안 많이 내린 종목은 다음 달에 되돌아 오른다 (Jegadeesh 1990).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_21",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1m_top": {
+      "name": "1개월 반전: 많이 오른 종목",
+      "definition": "지난 21거래일 수익률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "한 달 동안 많이 오른 종목은 다음 달에 되돌아 내린다 (Jegadeesh 1990).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_21",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1w_bottom": {
+      "name": "1주 반전: 많이 내린 종목",
+      "definition": "지난 5거래일 수익률이 종목군 하위 20%인 종목. 매주 마지막 거래일에 고른다.",
+      "hypothesis": "한 주 동안 많이 내린 종목은 다음 주에 되돌아 오른다 (Lehmann 1990).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_5",
+        "side": "bottom",
+        "rebalance": "week"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "reversal_1w_top": {
+      "name": "1주 반전: 많이 오른 종목",
+      "definition": "지난 5거래일 수익률이 종목군 상위 20%인 종목. 매주 마지막 거래일에 고른다.",
+      "hypothesis": "한 주 동안 많이 오른 종목은 다음 주에 되돌아 내린다 (Lehmann 1990).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "ret_5",
+        "side": "top",
+        "rebalance": "week"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "low_volatility": {
+      "name": "저변동성",
+      "definition": "지난 60거래일 일별 변동성이 종목군 하위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "덜 출렁이는 종목이 위험에 비해, 그리고 절대 수익으로도 더 낫다 (Ang 외 2006).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "vol_60",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "high_volatility": {
+      "name": "고변동성",
+      "definition": "지난 60거래일 일별 변동성이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "많이 출렁이는 종목은 다음 달 수익이 나쁘다 (Ang 외 2006).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "vol_60",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "near_52w_high": {
+      "name": "52주 신고가 근접",
+      "definition": "종가가 지난 252거래일 최고가에 가장 가까운 상위 20% 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "52주 신고가 가까이 있는 종목이 더 오른다 (George·Hwang 2004).",
+      "expect": "up",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "high_252",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "far_52w_high": {
+      "name": "52주 신고가에서 멂",
+      "definition": "종가가 지난 252거래일 최고가에서 가장 먼 하위 20% 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "52주 신고가에서 멀리 떨어진 종목은 더 내린다 (George·Hwang 2004).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "high_252",
+        "side": "bottom",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
+    },
+    "lottery_max": {
+      "name": "복권형 종목",
+      "definition": "지난 21거래일 중 하루 최대 상승률이 종목군 상위 20%인 종목. 매달 마지막 거래일에 고른다.",
+      "hypothesis": "최근에 하루 급등이 있었던 종목은 비싸게 사져서 다음 달 수익이 나쁘다 (Bali·Cakici·Whitelaw 2011).",
+      "expect": "down",
+      "reason_tag": "chart_pattern",
+      "version": 1,
+      "params": {
+        "measure": "max_21",
+        "side": "top",
+        "rebalance": "month"
+      },
+      "cross_section": true,
+      "origin": "",
+      "registered": "2026-12-12"
     }
   },
   "not_price_rules": {
@@ -392,5 +572,8 @@
     "event_driven": "사건: 공시·실적 자료가 필요 (공시 카드로 따로 다룸)",
     "expectation_repricing": "기대 재평가: 실적 전망치 자료가 필요",
     "growth_quality": "성장의 질: 재무제표 자료가 필요 (재무 배경 카드로 따로 다룸)"
+  },
+  "needs_other_data": {
+    "earnings_drift": "실적 발표 뒤 주가 표류(PEAD): 실적 발표일과 예상 대비 실적이 필요. DART 공시 자료와 묶어 다음 순서에서 시험"
   }
 }
